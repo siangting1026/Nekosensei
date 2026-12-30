@@ -762,6 +762,12 @@
   .update-banner[hidden]{display:none}
   .update-banner button{margin-left:auto; flex:0 0 auto; border:0; border-radius:999px;
     background:var(--bg); color:var(--ink); font-weight:900; padding:8px 18px; min-height:40px}
+  .tts-toast{position:fixed; left:50%; transform:translateX(-50%); z-index:71;
+    bottom:calc(96px + max(env(safe-area-inset-bottom,0px), var(--bottom-padding,0px)));
+    width:min(480px, calc(100vw - 24px)); text-align:center; pointer-events:none;
+    background:var(--ink); color:var(--bg); border-radius:22px; padding:13px 18px;
+    box-shadow:var(--shadow); font-size:14px; font-weight:700; line-height:1.6}
+  .tts-toast[hidden]{display:none}
   .app-version{text-align:center; color:var(--muted); font-size:11.5px; margin:18px 0 0}
 </style>
 </head>
@@ -1183,6 +1189,7 @@
   <span>有新版本可以用了</span>
   <button id="update-reload" type="button">更新</button>
 </div>
+<div class="tts-toast" id="tts-toast" hidden role="status" aria-live="polite"></div>
 
 <nav class="tabbar" aria-label="主要功能">
   <button data-go="home" class="on" aria-label="今日"><span class="g" aria-hidden="true"><svg viewBox="0 0 28 28" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M14 3.2 24.6 12.2Q25.4 13 24.3 13H22.6V22.6A2.6 2.6 0 0 1 20 25.2H17.2V19.8A3.2 3.2 0 0 0 10.8 19.8V25.2H8A2.6 2.6 0 0 1 5.4 22.6V13H3.7Q2.6 13 3.4 12.2Z"/></svg></span><span class="lab" aria-hidden="true">今日</span></button>
@@ -2880,15 +2887,37 @@ document.getElementById("vocab-count").textContent = WORDS.length + " 個";
 var SPEAKING = [2, 4, 6, 8, 9]; /* indexes into WORDS */
 
 /* ---------- audio (one at a time) ----------
-   大部分單字沒有錄音檔，靠手機自己的日文語音（speechSynthesis）唸。
-   iPhone Safari 有個坑：cancel() 後同一瞬間馬上 speak()，新的一句會被
-   一起取消、完全沒聲音。所以沒在唸的時候絕不先 cancel；正在唸要換句時，
-   cancel 後隔一小段再唸。 */
+   語音主要走線上日文 TTS 音檔：點按當下直接用 Audio 元素 play()，
+   在使用者手勢裡啟動，iPhone 桌面 App 也播得出來。
+   手機自己的 speechSynthesis 在 iPhone 上不可靠（常完全沒聲音），
+   只當線上音檔失敗時的備援。長句先分段，一段播完自動接下一段。 */
 var player = document.getElementById("player");
 var playingBtn = null;
 var jaVoice = null;
 var currentUtterance = null; /* 留著參照，避免被回收到唸一半停掉 */
 var speakTimer = null;
+var speakWatchdog = null;
+var ttsQueue = [];       /* 待播的線上 TTS 分段，[0] 是正在播的 */
+var ttsGen = 0;          /* 每換一次播放就 +1，舊的非同步回呼直接作廢 */
+var ttsAttempt = 0;      /* 同一段的第幾次嘗試，避免 error 與 play() 失敗重複處理 */
+var ttsBtn = null;
+var ttsRate = 1;
+var ttsHost = 0;
+var ttsFullText = "";
+var localFallback = null; /* 本機錄音檔播失敗時，改唸這段文字 */
+var TTS_HOSTS = [
+  "https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=ja&q=",
+  "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ja&q="
+];
+var ttsToastTimer = null;
+function showTtsHint(msg){
+  var toast = document.getElementById("tts-toast");
+  if(!toast) return;
+  toast.textContent = msg;
+  toast.hidden = false;
+  if(ttsToastTimer) clearTimeout(ttsToastTimer);
+  ttsToastTimer = setTimeout(function(){ toast.hidden = true; }, 4000);
+}
 function pickJaVoice(){
   if(!window.speechSynthesis) return null;
   /* 每次都重新抓清單、重新挑，絕不用舊的聲音物件：
@@ -2921,12 +2950,18 @@ if(window.speechSynthesis){
   }, {passive:true});
 }
 function ttsBusy(){
-  return !!(window.speechSynthesis &&
+  return ttsQueue.length > 0 || !!(window.speechSynthesis &&
     (speechSynthesis.speaking || speechSynthesis.pending || speakTimer));
 }
 function stopPlaying(){
+  ttsGen++;
+  ttsAttempt++;
+  ttsQueue = [];
+  ttsBtn = null;
+  localFallback = null;
   player.pause();
   if(speakTimer){ clearTimeout(speakTimer); speakTimer = null; }
+  if(speakWatchdog){ clearTimeout(speakWatchdog); speakWatchdog = null; }
   if(window.speechSynthesis &&
      (speechSynthesis.speaking || speechSynthesis.pending))
     speechSynthesis.cancel();
@@ -3194,9 +3229,15 @@ function ttsKana(text){
     .replace(/[〜～＿]/g, "").replace(/\s+/g, " ");
   return t.trim();
 }
-function speakJP(text, btn, rate){
+/* 備援：手機自己的語音。線上音檔兩個來源都失敗時才用它。 */
+function speakLocalJP(text, btn, rate){
   text = ttsKana(text);
-  if(!text || !window.speechSynthesis) return;
+  if(!text || !window.speechSynthesis){
+    if(playingBtn === btn && btn) btn.classList.remove("playing");
+    if(playingBtn === btn) playingBtn = null;
+    showTtsHint("語音播不出來，請確認網路和手機靜音開關，再點一次。");
+    return;
+  }
   var wasSpeaking = speechSynthesis.speaking || speechSynthesis.pending;
   if(speakTimer){ clearTimeout(speakTimer); speakTimer = null; }
   if(wasSpeaking) speechSynthesis.cancel();
@@ -3204,13 +3245,29 @@ function speakJP(text, btn, rate){
   u.lang = "ja-JP";
   u.rate = rate ? rate * 0.92 : 0.92;
   u.volume = 1;
-  u.onend = u.onerror = function(){
+  var started = false;
+  function finishLocal(failed){
+    if(speakWatchdog){ clearTimeout(speakWatchdog); speakWatchdog = null; }
     if(currentUtterance === u) currentUtterance = null;
-    if(playingBtn === btn){ btn.classList.remove("playing"); playingBtn = null; }
-  };
+    if(playingBtn === btn){
+      if(btn) btn.classList.remove("playing");
+      playingBtn = null;
+    }
+    if(failed)
+      showTtsHint("語音播不出來，請確認網路和手機靜音開關，再點一次。");
+  }
+  u.onstart = function(){ started = true; };
+  u.onend = function(){ finishLocal(false); };
+  u.onerror = function(){ finishLocal(true); };
   currentUtterance = u;
   playingBtn = btn;
   if(btn) btn.classList.add("playing");
+  /* iPhone 有時 speak() 了卻完全沒聲音也不報錯：等不到開始就提示 */
+  if(speakWatchdog) clearTimeout(speakWatchdog);
+  speakWatchdog = setTimeout(function(){
+    speakWatchdog = null;
+    if(currentUtterance === u && !started) finishLocal(true);
+  }, 3000);
   var tries = 0;
   function start(){
     speakTimer = null;
@@ -3237,25 +3294,108 @@ function speakJP(text, btn, rate){
   if(wasSpeaking) speakTimer = setTimeout(start, 80);
   else start();
 }
+/* ---------- 線上日文 TTS（串流播放，不下載、不存檔、不占容量） ----------
+   點按當下同步設定 Audio 來源並 play()，留在使用者手勢裡，
+   GitHub 連結和桌面 App（Safari／主畫面）都能播，不靠手機語音引擎。
+   線上服務單次有長度上限，長句先依標點分段（每段最多約 70 字），
+   一段播完在 ended 事件裡自動接下一段。 */
+function ttsChunks(text){
+  var MAX = 70;
+  var sentences = text.match(/[^。！？!?]+[。！？!?]*/g) || [text];
+  var chunks = [], cur = "";
+  function push(s){ s = s.trim(); if(s) chunks.push(s); }
+  sentences.forEach(function(sentence){
+    var s = sentence;
+    while(s.length > MAX){
+      var cut = s.lastIndexOf("、", MAX);
+      cut = cut >= 30 ? cut + 1 : MAX;
+      if(cur){ push(cur); cur = ""; }
+      push(s.slice(0, cut));
+      s = s.slice(cut);
+    }
+    if(cur && (cur + s).length > MAX){ push(cur); cur = s; }
+    else cur += s;
+  });
+  push(cur);
+  return chunks;
+}
+function playNextChunk(gen){
+  if(gen !== ttsGen) return;
+  if(!ttsQueue.length){
+    ttsBtn = null;
+    if(playingBtn) playingBtn.classList.remove("playing");
+    playingBtn = null;
+    return;
+  }
+  var attempt = ++ttsAttempt;
+  player.src = TTS_HOSTS[ttsHost] + encodeURIComponent(ttsQueue[0]);
+  player.playbackRate = ttsRate || 1;
+  try{ player.preservesPitch = true; }catch(e){}
+  var p = player.play();
+  if(p && p.catch) p.catch(function(err){
+    if(err && err.name === "AbortError") return; /* 自己按停或換句，不算失敗 */
+    ttsChunkFailed(gen, attempt);
+  });
+}
+function ttsChunkFailed(gen, attempt){
+  if(gen !== ttsGen || attempt !== ttsAttempt) return;
+  ttsAttempt++; /* 同一次失敗 error 事件和 play() 只處理一次 */
+  if(ttsHost < TTS_HOSTS.length - 1){
+    ttsHost++; /* 換另一個線上來源再試同一段 */
+    playNextChunk(gen);
+    return;
+  }
+  /* 線上音檔都失敗：改用手機語音備援，它再失敗會跳提示 */
+  var btn = ttsBtn, text = ttsFullText, rate = ttsRate;
+  ttsQueue = [];
+  ttsBtn = null;
+  speakLocalJP(text, btn, rate);
+}
+function speakJP(text, btn, rate){
+  text = ttsKana(text);
+  if(!text){
+    showTtsHint("這段沒有可以唸的讀音。");
+    return;
+  }
+  stopPlaying();
+  var gen = ++ttsGen;
+  ttsQueue = ttsChunks(text);
+  ttsBtn = btn;
+  ttsRate = rate || 1;
+  ttsHost = 0;
+  ttsFullText = text;
+  playingBtn = btn;
+  if(btn) btn.classList.add("playing");
+  playNextChunk(gen); /* 同步在點按手勢裡 play()，不先等任何非同步步驟 */
+}
 function playAudio(src, btn, rate, ttsText){
   if(playingBtn === btn && (!player.paused || ttsBusy())){
     stopPlaying(); return;
   }
   if(!src){
-    player.pause();
-    if(playingBtn && playingBtn !== btn) playingBtn.classList.remove("playing");
     speakJP(ttsText || "", btn, rate);
     return;
   }
   stopPlaying();
+  var gen = ttsGen;
+  localFallback = {text: ttsText || "", btn: btn, rate: rate};
   player.src = src;
   player.playbackRate = rate || 1;
+  try{ player.preservesPitch = true; }catch(e){}
   playingBtn = btn;
   if(btn) btn.classList.add("playing");
-  player.play().catch(function(){
-    if(btn) btn.classList.remove("playing");
-    playingBtn = null;
-    if(ttsText) speakJP(ttsText, btn, rate);
+  var p = player.play();
+  if(p && p.catch) p.catch(function(err){
+    if(gen !== ttsGen) return;
+    if(err && err.name === "AbortError") return;
+    var f = localFallback;
+    localFallback = null;
+    if(f && f.text) speakJP(f.text, f.btn, f.rate);
+    else{
+      if(btn) btn.classList.remove("playing");
+      if(playingBtn === btn) playingBtn = null;
+      showTtsHint("語音播不出來，請確認網路和手機靜音開關，再點一次。");
+    }
   });
 }
 function wordAudioSrc(word){ return word.audio ? "assets/audio/" + word.audio + ".mp3" : null; }
@@ -3283,9 +3423,32 @@ function tapSpeak(el, play, label){
   });
 }
 player.addEventListener("ended", function(){
+  if(ttsQueue.length){
+    ttsQueue.shift(); /* 這段播完了，接下一段 */
+    ttsHost = 0;
+    playNextChunk(ttsGen);
+    return;
+  }
+  localFallback = null;
   if(playingBtn) playingBtn.classList.remove("playing");
   playingBtn = null;
 });
+player.addEventListener("error", function(){
+  if(ttsQueue.length){
+    ttsChunkFailed(ttsGen, ttsAttempt);
+    return;
+  }
+  if(localFallback){
+    var f = localFallback;
+    localFallback = null;
+    if(f.text) speakJP(f.text, f.btn, f.rate);
+    else{
+      if(playingBtn) playingBtn.classList.remove("playing");
+      playingBtn = null;
+      showTtsHint("語音播不出來，請確認網路和手機靜音開關，再點一次。");
+    }
+  }
+}, true);
 document.querySelectorAll("[data-audio]").forEach(function(btn){
   btn.addEventListener("click", function(){ playAudio(btn.dataset.audio, btn); });
 });
@@ -3371,7 +3534,7 @@ function startTimer(){
 }
 
 /* ---------- 學習紀錄保存（localStorage，關掉再打開還在） ---------- */
-var APP_VERSION = "2026.12.31-4";
+var APP_VERSION = "2026.12.31-5";
 var STORE_KEY = "neko-sensei-nihongo-v1";
 function todayKey(){
   var d = new Date();
