@@ -2879,37 +2879,88 @@ document.getElementById("vocab-count").textContent = WORDS.length + " 個";
 
 var SPEAKING = [2, 4, 6, 8, 9]; /* indexes into WORDS */
 
-/* ---------- audio (one at a time) ---------- */
+/* ---------- audio (one at a time) ----------
+   大部分單字沒有錄音檔，靠手機自己的日文語音（speechSynthesis）唸。
+   iPhone Safari 有個坑：cancel() 後同一瞬間馬上 speak()，新的一句會被
+   一起取消、完全沒聲音。所以沒在唸的時候絕不先 cancel；正在唸要換句時，
+   cancel 後隔一小段再唸。 */
 var player = document.getElementById("player");
 var playingBtn = null;
+var jaVoice = null;
+var currentUtterance = null; /* 留著參照，避免被回收到唸一半停掉 */
+var speakTimer = null;
+function pickJaVoice(){
+  if(!window.speechSynthesis) return null;
+  var voices = speechSynthesis.getVoices() || [];
+  for(var i=0;i<voices.length;i++){
+    if(voices[i].lang && voices[i].lang.replace("_","-").indexOf("ja") === 0){
+      jaVoice = voices[i]; break;
+    }
+  }
+  return jaVoice;
+}
+if(window.speechSynthesis){
+  /* 語音清單常是空的、之後才載入，先暖機並等它載好 */
+  pickJaVoice();
+  if(speechSynthesis.addEventListener)
+    speechSynthesis.addEventListener("voiceschanged", pickJaVoice);
+  else speechSynthesis.onvoiceschanged = pickJaVoice;
+}
+function ttsBusy(){
+  return !!(window.speechSynthesis &&
+    (speechSynthesis.speaking || speechSynthesis.pending || speakTimer));
+}
 function stopPlaying(){
   player.pause();
-  if(window.speechSynthesis) speechSynthesis.cancel();
+  if(speakTimer){ clearTimeout(speakTimer); speakTimer = null; }
+  if(window.speechSynthesis &&
+     (speechSynthesis.speaking || speechSynthesis.pending))
+    speechSynthesis.cancel();
+  currentUtterance = null;
   if(playingBtn) playingBtn.classList.remove("playing");
   playingBtn = null;
 }
 function speakJP(text, btn, rate){
-  if(!window.speechSynthesis){ return; }
+  text = (text || "").trim();
+  if(!text || !window.speechSynthesis) return;
+  var wasSpeaking = speechSynthesis.speaking || speechSynthesis.pending;
+  if(speakTimer){ clearTimeout(speakTimer); speakTimer = null; }
+  if(wasSpeaking) speechSynthesis.cancel();
   var u = new SpeechSynthesisUtterance(text);
   u.lang = "ja-JP";
   u.rate = rate ? rate * 0.92 : 0.92;
-  var voices = speechSynthesis.getVoices();
-  for(var i=0;i<voices.length;i++){
-    if(voices[i].lang && voices[i].lang.indexOf("ja") === 0){ u.voice = voices[i]; break; }
-  }
+  u.volume = 1;
+  var voice = jaVoice || pickJaVoice();
+  if(voice) u.voice = voice;
   u.onend = u.onerror = function(){
+    if(currentUtterance === u) currentUtterance = null;
     if(playingBtn === btn){ btn.classList.remove("playing"); playingBtn = null; }
   };
+  currentUtterance = u;
   playingBtn = btn;
   if(btn) btn.classList.add("playing");
-  speechSynthesis.speak(u);
+  function start(){
+    speakTimer = null;
+    if(currentUtterance !== u) return;
+    try{ speechSynthesis.resume(); }catch(e){} /* iOS 有時卡在暫停狀態 */
+    speechSynthesis.speak(u);
+  }
+  /* 剛 cancel 掉上一句時隔一下再唸，不然 iPhone 會把這句也吞掉；
+     沒在唸時同步唸，留在點按的手勢裡才不會被擋。 */
+  if(wasSpeaking) speakTimer = setTimeout(start, 80);
+  else start();
 }
 function playAudio(src, btn, rate, ttsText){
-  if(playingBtn === btn && (!player.paused || (window.speechSynthesis && speechSynthesis.speaking))){
+  if(playingBtn === btn && (!player.paused || ttsBusy())){
     stopPlaying(); return;
   }
+  if(!src){
+    player.pause();
+    if(playingBtn && playingBtn !== btn) playingBtn.classList.remove("playing");
+    speakJP(ttsText || "", btn, rate);
+    return;
+  }
   stopPlaying();
-  if(!src){ speakJP(ttsText || "", btn, rate); return; }
   player.src = src;
   player.playbackRate = rate || 1;
   playingBtn = btn;
@@ -3033,7 +3084,7 @@ function startTimer(){
 }
 
 /* ---------- 學習紀錄保存（localStorage，關掉再打開還在） ---------- */
-var APP_VERSION = "2026.12.31-1";
+var APP_VERSION = "2026.12.31-2";
 var STORE_KEY = "neko-sensei-nihongo-v1";
 function todayKey(){
   var d = new Date();
@@ -3349,14 +3400,14 @@ document.getElementById("star-btn").addEventListener("click", function(){
   if(recordFilter === "fav") renderWordList();
 });
 document.getElementById("word-audio-btn").addEventListener("click", function(){
-  playAudio(wordAudioSrc(current()), this, 1, current().w);
+  playAudio(wordAudioSrc(current()), this, 1, current().r || current().w);
 });
 document.getElementById("ex-audio-btn").addEventListener("click", function(){
   playAudio(exAudioSrc(current()), this, 1, current().ex);
 });
 /* 點大字唸單字、點例句唸例句 */
 tapSpeak(document.getElementById("fc-word"), function(el){
-  if(queue.length) playAudio(wordAudioSrc(current()), el, 1, current().w);
+  if(queue.length) playAudio(wordAudioSrc(current()), el, 1, current().r || current().w);
 }, "點按播放單字語音");
 tapSpeak(document.getElementById("fc-example"), function(el){
   if(queue.length) playAudio(exAudioSrc(current()), el, 1, current().ex);
@@ -3438,10 +3489,10 @@ function makeWordRow(wordIdx){
   row.querySelector(".mini-speak").setAttribute("aria-label", "播放「" + word.w + "」的語音");
   row.querySelector(".mini-speak").addEventListener("click", function(e){
     e.stopPropagation();
-    playAudio(wordAudioSrc(word), this, 1, word.w);
+    playAudio(wordAudioSrc(word), this, 1, word.r || word.w);
   });
   tapSpeak(row.querySelector(".w"), function(el){
-    playAudio(wordAudioSrc(word), el, 1, word.w);
+    playAudio(wordAudioSrc(word), el, 1, word.r || word.w);
   }, "點按播放「" + word.w + "」的語音");
   row.addEventListener("click", function(){ startWordSession(wordIdx); });
   row.style.cursor = "pointer";
@@ -4868,7 +4919,7 @@ function openWordSheet(id){
   wordSheet.hidden = false;
   sheetBackdrop.hidden = false;
   /* 點字打開說明時，直接唸出這個單字 */
-  playAudio(null, document.getElementById("sheet-word"), 1, sheetVocab.w);
+  playAudio(null, document.getElementById("sheet-word"), 1, sheetVocab.r || sheetVocab.w);
   document.getElementById("sheet-close").focus();
 }
 function closeWordSheet(){
@@ -4882,14 +4933,14 @@ document.addEventListener("keydown", function(e){
   if(e.key === "Escape" && !wordSheet.hidden) closeWordSheet();
 });
 document.getElementById("sheet-speak-word").addEventListener("click", function(){
-  if(sheetVocab) playAudio(null, this, 1, sheetVocab.w);
+  if(sheetVocab) playAudio(null, this, 1, sheetVocab.r || sheetVocab.w);
 });
 document.getElementById("sheet-speak-ex").addEventListener("click", function(){
   if(sheetVocab) playAudio(null, this, 1, sheetVocab.ex);
 });
 /* 說明卡裡也可以點字唸、點例句唸 */
 tapSpeak(document.getElementById("sheet-word"), function(el){
-  if(sheetVocab) playAudio(null, el, 1, sheetVocab.w);
+  if(sheetVocab) playAudio(null, el, 1, sheetVocab.r || sheetVocab.w);
 }, "點按播放單字語音");
 tapSpeak(document.getElementById("sheet-ex"), function(el){
   if(sheetVocab) playAudio(null, el, 1, sheetVocab.ex);
@@ -5567,7 +5618,7 @@ renderWordList();
     if(updating) return;
     if(registration && registration.update) registration.update().catch(function(){});
     if(!window.fetch) return;
-    fetch("data:application/json;base64,eyJ2ZXJzaW9uIjoiMjAyNi4xMi4zMS0xIn0=" + Date.now(), {cache:"no-store"})
+    fetch("data:application/json;base64,eyJ2ZXJzaW9uIjoiMjAyNi4xMi4zMS0yIn0=" + Date.now(), {cache:"no-store"})
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(data){
         if(data && data.version && data.version !== APP_VERSION){
@@ -5583,7 +5634,7 @@ renderWordList();
   window.addEventListener("focus", checkUpdate);
   window.addEventListener("online", checkUpdate);
   setInterval(checkUpdate, 5 * 60 * 1000);
-  /* 部署到 GitHub Pages 時，根目錄放 sw.js（data:application/javascript;base64,Lyog54yr5YWI55Sf5pel6KqeIHNlcnZpY2Ugd29ya2VyLgogICBEZXBsb3kgbm90ZTogY29weSB0aGlzIGZpbGUgdG8gdGhlIHNpdGUgcm9vdCBhcyBzdy5qcyAobmV4dCB0byBpbmRleC5odG1sKQogICB3aGVuIHB1Ymxpc2hpbmcgdG8gR2l0SHViIFBhZ2VzLCBzbyBpdHMgc2NvcGUgY292ZXJzIHRoZSB3aG9sZSBhcHAuCiAgIEJ1bXAgQ0FDSEUgd2hlbiBBUFBfVkVSU0lPTiBpbiBpbmRleC5odG1sIGNoYW5nZXMuICovCnZhciBDQUNIRSA9ICJuZWtvLXNlbnNlaS0yMDI2LjEyLjMxLTEiOwp2YXIgQ09SRSA9IFsKICAiLi8iLAogICIuL2luZGV4Lmh0bWwiLAogICIuL2Fzc2V0cy9tYW5pZmVzdC53ZWJtYW5pZmVzdCIsCiAgIi4vYXNzZXRzL3ZlcnNpb24uanNvbiIsCiAgIi4vYXNzZXRzL2ljb24tMTkyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tNTEyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tMTgwLnBuZyIsCiAgIi4vYXNzZXRzL2xvZ28tbmVrby1zZW5zZWkud2VicCIsCiAgIi4vYXNzZXRzL2NhdC13YXZpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXNpdHRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXJlYWRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LWp1bXBpbmctZnVsbC53ZWJwIgpdOwoKc2VsZi5hZGRFdmVudExpc3RlbmVyKCJpbnN0YWxsIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7CiAgICAgIHJldHVybiBjYWNoZS5hZGRBbGwoQ09SRS5tYXAoZnVuY3Rpb24gKHUpIHsKICAgICAgICByZXR1cm4gbmV3IFJlcXVlc3QodSwgeyBjYWNoZTogInJlbG9hZCIgfSk7CiAgICAgIH0pKTsKICAgIH0pCiAgICAgIC50aGVuKGZ1bmN0aW9uICgpIHsgcmV0dXJuIHNlbGYuc2tpcFdhaXRpbmcoKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiYWN0aXZhdGUiLCBmdW5jdGlvbiAoZXZlbnQpIHsKICBldmVudC53YWl0VW50aWwoCiAgICBjYWNoZXMua2V5cygpLnRoZW4oZnVuY3Rpb24gKGtleXMpIHsKICAgICAgcmV0dXJuIFByb21pc2UuYWxsKGtleXMubWFwKGZ1bmN0aW9uIChrZXkpIHsKICAgICAgICByZXR1cm4ga2V5ID09PSBDQUNIRSA/IG51bGwgOiBjYWNoZXMuZGVsZXRlKGtleSk7CiAgICAgIH0pKTsKICAgIH0pLnRoZW4oZnVuY3Rpb24gKCkgeyByZXR1cm4gc2VsZi5jbGllbnRzLmNsYWltKCk7IH0pCiAgKTsKfSk7CgpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoImZldGNoIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgdmFyIHJlcSA9IGV2ZW50LnJlcXVlc3Q7CiAgaWYgKHJlcS5tZXRob2QgIT09ICJHRVQiKSByZXR1cm47CiAgdmFyIHVybCA9IG5ldyBVUkwocmVxLnVybCk7CiAgaWYgKHVybC5vcmlnaW4gIT09IHNlbGYubG9jYXRpb24ub3JpZ2luKSByZXR1cm47CiAgLyogdmVyc2lvbi5qc29uIGFuZCB0aGUgcGFnZSBpdHNlbGY6IG5ldHdvcmsgZmlyc3Qgc28gdXBkYXRlcyBzaG93IHVwICovCiAgaWYgKHVybC5wYXRobmFtZS5lbmRzV2l0aCgidmVyc2lvbi5qc29uIikgfHwgcmVxLm1vZGUgPT09ICJuYXZpZ2F0ZSIpIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBmZXRjaChyZXEudXJsLCB7IGNhY2hlOiAibm8tc3RvcmUiIH0pLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgIHZhciBjb3B5ID0gcmVzLmNsb25lKCk7CiAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dChyZXEsIGNvcHkpOyB9KTsKICAgICAgICByZXR1cm4gcmVzOwogICAgICB9KS5jYXRjaChmdW5jdGlvbiAoKSB7IHJldHVybiBjYWNoZXMubWF0Y2gocmVxKTsgfSkKICAgICk7CiAgICByZXR1cm47CiAgfQogIC8qIGV2ZXJ5dGhpbmcgZWxzZSBzYW1lLW9yaWdpbjogY2FjaGUgZmlyc3QsIGZpbGwgY2FjaGUgb24gbWlzcyAqLwogIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgY2FjaGVzLm1hdGNoKHJlcSkudGhlbihmdW5jdGlvbiAoaGl0KSB7CiAgICAgIHJldHVybiBoaXQgfHwgZmV0Y2gocmVxKS50aGVuKGZ1bmN0aW9uIChyZXMpIHsKICAgICAgICB2YXIgY29weSA9IHJlcy5jbG9uZSgpOwogICAgICAgIGNhY2hlcy5vcGVuKENBQ0hFKS50aGVuKGZ1bmN0aW9uIChjYWNoZSkgeyBjYWNoZS5wdXQocmVxLCBjb3B5KTsgfSk7CiAgICAgICAgcmV0dXJuIHJlczsKICAgICAgfSk7CiAgICB9KQogICk7Cn0pOwo= 複製過去）就會啟用離線快取；
+  /* 部署到 GitHub Pages 時，根目錄放 sw.js（data:application/javascript;base64,Lyog54yr5YWI55Sf5pel6KqeIHNlcnZpY2Ugd29ya2VyLgogICBEZXBsb3kgbm90ZTogY29weSB0aGlzIGZpbGUgdG8gdGhlIHNpdGUgcm9vdCBhcyBzdy5qcyAobmV4dCB0byBpbmRleC5odG1sKQogICB3aGVuIHB1Ymxpc2hpbmcgdG8gR2l0SHViIFBhZ2VzLCBzbyBpdHMgc2NvcGUgY292ZXJzIHRoZSB3aG9sZSBhcHAuCiAgIEJ1bXAgQ0FDSEUgd2hlbiBBUFBfVkVSU0lPTiBpbiBpbmRleC5odG1sIGNoYW5nZXMuICovCnZhciBDQUNIRSA9ICJuZWtvLXNlbnNlaS0yMDI2LjEyLjMxLTIiOwp2YXIgQ09SRSA9IFsKICAiLi8iLAogICIuL2luZGV4Lmh0bWwiLAogICIuL2Fzc2V0cy9tYW5pZmVzdC53ZWJtYW5pZmVzdCIsCiAgIi4vYXNzZXRzL3ZlcnNpb24uanNvbiIsCiAgIi4vYXNzZXRzL2ljb24tMTkyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tNTEyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tMTgwLnBuZyIsCiAgIi4vYXNzZXRzL2xvZ28tbmVrby1zZW5zZWkud2VicCIsCiAgIi4vYXNzZXRzL2NhdC13YXZpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXNpdHRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXJlYWRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LWp1bXBpbmctZnVsbC53ZWJwIgpdOwoKc2VsZi5hZGRFdmVudExpc3RlbmVyKCJpbnN0YWxsIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7CiAgICAgIHJldHVybiBjYWNoZS5hZGRBbGwoQ09SRS5tYXAoZnVuY3Rpb24gKHUpIHsKICAgICAgICByZXR1cm4gbmV3IFJlcXVlc3QodSwgeyBjYWNoZTogInJlbG9hZCIgfSk7CiAgICAgIH0pKTsKICAgIH0pCiAgICAgIC50aGVuKGZ1bmN0aW9uICgpIHsgcmV0dXJuIHNlbGYuc2tpcFdhaXRpbmcoKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiYWN0aXZhdGUiLCBmdW5jdGlvbiAoZXZlbnQpIHsKICBldmVudC53YWl0VW50aWwoCiAgICBjYWNoZXMua2V5cygpLnRoZW4oZnVuY3Rpb24gKGtleXMpIHsKICAgICAgcmV0dXJuIFByb21pc2UuYWxsKGtleXMubWFwKGZ1bmN0aW9uIChrZXkpIHsKICAgICAgICByZXR1cm4ga2V5ID09PSBDQUNIRSA/IG51bGwgOiBjYWNoZXMuZGVsZXRlKGtleSk7CiAgICAgIH0pKTsKICAgIH0pLnRoZW4oZnVuY3Rpb24gKCkgeyByZXR1cm4gc2VsZi5jbGllbnRzLmNsYWltKCk7IH0pCiAgKTsKfSk7CgpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoImZldGNoIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgdmFyIHJlcSA9IGV2ZW50LnJlcXVlc3Q7CiAgaWYgKHJlcS5tZXRob2QgIT09ICJHRVQiKSByZXR1cm47CiAgdmFyIHVybCA9IG5ldyBVUkwocmVxLnVybCk7CiAgaWYgKHVybC5vcmlnaW4gIT09IHNlbGYubG9jYXRpb24ub3JpZ2luKSByZXR1cm47CiAgLyogdmVyc2lvbi5qc29uIGFuZCB0aGUgcGFnZSBpdHNlbGY6IG5ldHdvcmsgZmlyc3Qgc28gdXBkYXRlcyBzaG93IHVwICovCiAgaWYgKHVybC5wYXRobmFtZS5lbmRzV2l0aCgidmVyc2lvbi5qc29uIikgfHwgcmVxLm1vZGUgPT09ICJuYXZpZ2F0ZSIpIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBmZXRjaChyZXEudXJsLCB7IGNhY2hlOiAibm8tc3RvcmUiIH0pLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgIHZhciBjb3B5ID0gcmVzLmNsb25lKCk7CiAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dChyZXEsIGNvcHkpOyB9KTsKICAgICAgICByZXR1cm4gcmVzOwogICAgICB9KS5jYXRjaChmdW5jdGlvbiAoKSB7IHJldHVybiBjYWNoZXMubWF0Y2gocmVxKTsgfSkKICAgICk7CiAgICByZXR1cm47CiAgfQogIC8qIGV2ZXJ5dGhpbmcgZWxzZSBzYW1lLW9yaWdpbjogY2FjaGUgZmlyc3QsIGZpbGwgY2FjaGUgb24gbWlzcyAqLwogIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgY2FjaGVzLm1hdGNoKHJlcSkudGhlbihmdW5jdGlvbiAoaGl0KSB7CiAgICAgIHJldHVybiBoaXQgfHwgZmV0Y2gocmVxKS50aGVuKGZ1bmN0aW9uIChyZXMpIHsKICAgICAgICB2YXIgY29weSA9IHJlcy5jbG9uZSgpOwogICAgICAgIGNhY2hlcy5vcGVuKENBQ0hFKS50aGVuKGZ1bmN0aW9uIChjYWNoZSkgeyBjYWNoZS5wdXQocmVxLCBjb3B5KTsgfSk7CiAgICAgICAgcmV0dXJuIHJlczsKICAgICAgfSk7CiAgICB9KQogICk7Cn0pOwo= 複製過去）就會啟用離線快取；
      新版 service worker 接管時（原本已有舊版在控制頁面）也自動重載一次。 */
   if("serviceWorker" in navigator && /\.github\.io$/.test(window.location.hostname)){
     var hadController = !!navigator.serviceWorker.controller;
