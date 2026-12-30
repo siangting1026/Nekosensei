@@ -2891,12 +2891,21 @@ var currentUtterance = null; /* 留著參照，避免被回收到唸一半停掉
 var speakTimer = null;
 function pickJaVoice(){
   if(!window.speechSynthesis) return null;
+  /* 每次都重新抓清單、重新挑，絕不用舊的聲音物件：
+     iPhone 上清單重載後，舊物件會失效，指定了也會被忽略，
+     然後就掉回手機預設聲音（中文）去唸日文漢字。 */
   var voices = speechSynthesis.getVoices() || [];
+  var best = null, bestScore = -1;
   for(var i=0;i<voices.length;i++){
-    if(voices[i].lang && voices[i].lang.replace("_","-").indexOf("ja") === 0){
-      jaVoice = voices[i]; break;
-    }
+    var lang = (voices[i].lang || "").replace(/_/g,"-").toLowerCase();
+    if(lang.indexOf("ja") !== 0) continue;
+    var score = 0;
+    if(lang === "ja-jp") score += 4;
+    if(/kyoko|otoya|hattori/i.test(voices[i].name || "")) score += 3;
+    if(voices[i].localService) score += 2;
+    if(score > bestScore){ bestScore = score; best = voices[i]; }
   }
+  jaVoice = best;
   return jaVoice;
 }
 if(window.speechSynthesis){
@@ -2905,6 +2914,9 @@ if(window.speechSynthesis){
   if(speechSynthesis.addEventListener)
     speechSynthesis.addEventListener("voiceschanged", pickJaVoice);
   else speechSynthesis.onvoiceschanged = pickJaVoice;
+  /* 點按發生在播放之前，先趁這時把清單叫醒 */
+  document.addEventListener("pointerdown", function(){ pickJaVoice(); },
+    {passive:true});
 }
 function ttsBusy(){
   return !!(window.speechSynthesis &&
@@ -2930,8 +2942,6 @@ function speakJP(text, btn, rate){
   u.lang = "ja-JP";
   u.rate = rate ? rate * 0.92 : 0.92;
   u.volume = 1;
-  var voice = jaVoice || pickJaVoice();
-  if(voice) u.voice = voice;
   u.onend = u.onerror = function(){
     if(currentUtterance === u) currentUtterance = null;
     if(playingBtn === btn){ btn.classList.remove("playing"); playingBtn = null; }
@@ -2939,9 +2949,24 @@ function speakJP(text, btn, rate){
   currentUtterance = u;
   playingBtn = btn;
   if(btn) btn.classList.add("playing");
+  var tries = 0;
   function start(){
     speakTimer = null;
     if(currentUtterance !== u) return;
+    /* 播放當下即時挑日文聲音；清單還沒載好就等一下再挑，
+       不要只靠 lang="ja-JP" 就唸——iPhone 會忽略它、用中文聲音唸。
+       等滿約 1 秒還是沒有日文聲音，才退而只用 lang 唸。 */
+    var voice = pickJaVoice();
+    if(!voice && tries < 10){
+      tries++;
+      speakTimer = setTimeout(start, 100);
+      return;
+    }
+    if(voice){
+      u.voice = voice;
+      /* lang 要跟聲音本身一致，不一致時 iPhone 也會改用預設聲音 */
+      u.lang = (voice.lang || "ja-JP").replace(/_/g,"-");
+    }
     try{ speechSynthesis.resume(); }catch(e){} /* iOS 有時卡在暫停狀態 */
     speechSynthesis.speak(u);
   }
@@ -3084,7 +3109,7 @@ function startTimer(){
 }
 
 /* ---------- 學習紀錄保存（localStorage，關掉再打開還在） ---------- */
-var APP_VERSION = "2026.12.31-2";
+var APP_VERSION = "2026.12.31-3";
 var STORE_KEY = "neko-sensei-nihongo-v1";
 function todayKey(){
   var d = new Date();
@@ -5618,7 +5643,7 @@ renderWordList();
     if(updating) return;
     if(registration && registration.update) registration.update().catch(function(){});
     if(!window.fetch) return;
-    fetch("data:application/json;base64,eyJ2ZXJzaW9uIjoiMjAyNi4xMi4zMS0yIn0=" + Date.now(), {cache:"no-store"})
+    fetch("data:application/json;base64,eyJ2ZXJzaW9uIjoiMjAyNi4xMi4zMS0zIn0=" + Date.now(), {cache:"no-store"})
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(data){
         if(data && data.version && data.version !== APP_VERSION){
@@ -5634,7 +5659,7 @@ renderWordList();
   window.addEventListener("focus", checkUpdate);
   window.addEventListener("online", checkUpdate);
   setInterval(checkUpdate, 5 * 60 * 1000);
-  /* 部署到 GitHub Pages 時，根目錄放 sw.js（data:application/javascript;base64,Lyog54yr5YWI55Sf5pel6KqeIHNlcnZpY2Ugd29ya2VyLgogICBEZXBsb3kgbm90ZTogY29weSB0aGlzIGZpbGUgdG8gdGhlIHNpdGUgcm9vdCBhcyBzdy5qcyAobmV4dCB0byBpbmRleC5odG1sKQogICB3aGVuIHB1Ymxpc2hpbmcgdG8gR2l0SHViIFBhZ2VzLCBzbyBpdHMgc2NvcGUgY292ZXJzIHRoZSB3aG9sZSBhcHAuCiAgIEJ1bXAgQ0FDSEUgd2hlbiBBUFBfVkVSU0lPTiBpbiBpbmRleC5odG1sIGNoYW5nZXMuICovCnZhciBDQUNIRSA9ICJuZWtvLXNlbnNlaS0yMDI2LjEyLjMxLTIiOwp2YXIgQ09SRSA9IFsKICAiLi8iLAogICIuL2luZGV4Lmh0bWwiLAogICIuL2Fzc2V0cy9tYW5pZmVzdC53ZWJtYW5pZmVzdCIsCiAgIi4vYXNzZXRzL3ZlcnNpb24uanNvbiIsCiAgIi4vYXNzZXRzL2ljb24tMTkyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tNTEyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tMTgwLnBuZyIsCiAgIi4vYXNzZXRzL2xvZ28tbmVrby1zZW5zZWkud2VicCIsCiAgIi4vYXNzZXRzL2NhdC13YXZpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXNpdHRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXJlYWRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LWp1bXBpbmctZnVsbC53ZWJwIgpdOwoKc2VsZi5hZGRFdmVudExpc3RlbmVyKCJpbnN0YWxsIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7CiAgICAgIHJldHVybiBjYWNoZS5hZGRBbGwoQ09SRS5tYXAoZnVuY3Rpb24gKHUpIHsKICAgICAgICByZXR1cm4gbmV3IFJlcXVlc3QodSwgeyBjYWNoZTogInJlbG9hZCIgfSk7CiAgICAgIH0pKTsKICAgIH0pCiAgICAgIC50aGVuKGZ1bmN0aW9uICgpIHsgcmV0dXJuIHNlbGYuc2tpcFdhaXRpbmcoKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiYWN0aXZhdGUiLCBmdW5jdGlvbiAoZXZlbnQpIHsKICBldmVudC53YWl0VW50aWwoCiAgICBjYWNoZXMua2V5cygpLnRoZW4oZnVuY3Rpb24gKGtleXMpIHsKICAgICAgcmV0dXJuIFByb21pc2UuYWxsKGtleXMubWFwKGZ1bmN0aW9uIChrZXkpIHsKICAgICAgICByZXR1cm4ga2V5ID09PSBDQUNIRSA/IG51bGwgOiBjYWNoZXMuZGVsZXRlKGtleSk7CiAgICAgIH0pKTsKICAgIH0pLnRoZW4oZnVuY3Rpb24gKCkgeyByZXR1cm4gc2VsZi5jbGllbnRzLmNsYWltKCk7IH0pCiAgKTsKfSk7CgpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoImZldGNoIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgdmFyIHJlcSA9IGV2ZW50LnJlcXVlc3Q7CiAgaWYgKHJlcS5tZXRob2QgIT09ICJHRVQiKSByZXR1cm47CiAgdmFyIHVybCA9IG5ldyBVUkwocmVxLnVybCk7CiAgaWYgKHVybC5vcmlnaW4gIT09IHNlbGYubG9jYXRpb24ub3JpZ2luKSByZXR1cm47CiAgLyogdmVyc2lvbi5qc29uIGFuZCB0aGUgcGFnZSBpdHNlbGY6IG5ldHdvcmsgZmlyc3Qgc28gdXBkYXRlcyBzaG93IHVwICovCiAgaWYgKHVybC5wYXRobmFtZS5lbmRzV2l0aCgidmVyc2lvbi5qc29uIikgfHwgcmVxLm1vZGUgPT09ICJuYXZpZ2F0ZSIpIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBmZXRjaChyZXEudXJsLCB7IGNhY2hlOiAibm8tc3RvcmUiIH0pLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgIHZhciBjb3B5ID0gcmVzLmNsb25lKCk7CiAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dChyZXEsIGNvcHkpOyB9KTsKICAgICAgICByZXR1cm4gcmVzOwogICAgICB9KS5jYXRjaChmdW5jdGlvbiAoKSB7IHJldHVybiBjYWNoZXMubWF0Y2gocmVxKTsgfSkKICAgICk7CiAgICByZXR1cm47CiAgfQogIC8qIGV2ZXJ5dGhpbmcgZWxzZSBzYW1lLW9yaWdpbjogY2FjaGUgZmlyc3QsIGZpbGwgY2FjaGUgb24gbWlzcyAqLwogIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgY2FjaGVzLm1hdGNoKHJlcSkudGhlbihmdW5jdGlvbiAoaGl0KSB7CiAgICAgIHJldHVybiBoaXQgfHwgZmV0Y2gocmVxKS50aGVuKGZ1bmN0aW9uIChyZXMpIHsKICAgICAgICB2YXIgY29weSA9IHJlcy5jbG9uZSgpOwogICAgICAgIGNhY2hlcy5vcGVuKENBQ0hFKS50aGVuKGZ1bmN0aW9uIChjYWNoZSkgeyBjYWNoZS5wdXQocmVxLCBjb3B5KTsgfSk7CiAgICAgICAgcmV0dXJuIHJlczsKICAgICAgfSk7CiAgICB9KQogICk7Cn0pOwo= 複製過去）就會啟用離線快取；
+  /* 部署到 GitHub Pages 時，根目錄放 sw.js（data:application/javascript;base64,Lyog54yr5YWI55Sf5pel6KqeIHNlcnZpY2Ugd29ya2VyLgogICBEZXBsb3kgbm90ZTogY29weSB0aGlzIGZpbGUgdG8gdGhlIHNpdGUgcm9vdCBhcyBzdy5qcyAobmV4dCB0byBpbmRleC5odG1sKQogICB3aGVuIHB1Ymxpc2hpbmcgdG8gR2l0SHViIFBhZ2VzLCBzbyBpdHMgc2NvcGUgY292ZXJzIHRoZSB3aG9sZSBhcHAuCiAgIEJ1bXAgQ0FDSEUgd2hlbiBBUFBfVkVSU0lPTiBpbiBpbmRleC5odG1sIGNoYW5nZXMuICovCnZhciBDQUNIRSA9ICJuZWtvLXNlbnNlaS0yMDI2LjEyLjMxLTMiOwp2YXIgQ09SRSA9IFsKICAiLi8iLAogICIuL2luZGV4Lmh0bWwiLAogICIuL2Fzc2V0cy9tYW5pZmVzdC53ZWJtYW5pZmVzdCIsCiAgIi4vYXNzZXRzL3ZlcnNpb24uanNvbiIsCiAgIi4vYXNzZXRzL2ljb24tMTkyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tNTEyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tMTgwLnBuZyIsCiAgIi4vYXNzZXRzL2xvZ28tbmVrby1zZW5zZWkud2VicCIsCiAgIi4vYXNzZXRzL2NhdC13YXZpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXNpdHRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXJlYWRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LWp1bXBpbmctZnVsbC53ZWJwIgpdOwoKc2VsZi5hZGRFdmVudExpc3RlbmVyKCJpbnN0YWxsIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7CiAgICAgIHJldHVybiBjYWNoZS5hZGRBbGwoQ09SRS5tYXAoZnVuY3Rpb24gKHUpIHsKICAgICAgICByZXR1cm4gbmV3IFJlcXVlc3QodSwgeyBjYWNoZTogInJlbG9hZCIgfSk7CiAgICAgIH0pKTsKICAgIH0pCiAgICAgIC50aGVuKGZ1bmN0aW9uICgpIHsgcmV0dXJuIHNlbGYuc2tpcFdhaXRpbmcoKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiYWN0aXZhdGUiLCBmdW5jdGlvbiAoZXZlbnQpIHsKICBldmVudC53YWl0VW50aWwoCiAgICBjYWNoZXMua2V5cygpLnRoZW4oZnVuY3Rpb24gKGtleXMpIHsKICAgICAgcmV0dXJuIFByb21pc2UuYWxsKGtleXMubWFwKGZ1bmN0aW9uIChrZXkpIHsKICAgICAgICByZXR1cm4ga2V5ID09PSBDQUNIRSA/IG51bGwgOiBjYWNoZXMuZGVsZXRlKGtleSk7CiAgICAgIH0pKTsKICAgIH0pLnRoZW4oZnVuY3Rpb24gKCkgeyByZXR1cm4gc2VsZi5jbGllbnRzLmNsYWltKCk7IH0pCiAgKTsKfSk7CgpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoImZldGNoIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgdmFyIHJlcSA9IGV2ZW50LnJlcXVlc3Q7CiAgaWYgKHJlcS5tZXRob2QgIT09ICJHRVQiKSByZXR1cm47CiAgdmFyIHVybCA9IG5ldyBVUkwocmVxLnVybCk7CiAgaWYgKHVybC5vcmlnaW4gIT09IHNlbGYubG9jYXRpb24ub3JpZ2luKSByZXR1cm47CiAgLyogdmVyc2lvbi5qc29uIGFuZCB0aGUgcGFnZSBpdHNlbGY6IG5ldHdvcmsgZmlyc3Qgc28gdXBkYXRlcyBzaG93IHVwICovCiAgaWYgKHVybC5wYXRobmFtZS5lbmRzV2l0aCgidmVyc2lvbi5qc29uIikgfHwgcmVxLm1vZGUgPT09ICJuYXZpZ2F0ZSIpIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBmZXRjaChyZXEudXJsLCB7IGNhY2hlOiAibm8tc3RvcmUiIH0pLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgIHZhciBjb3B5ID0gcmVzLmNsb25lKCk7CiAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dChyZXEsIGNvcHkpOyB9KTsKICAgICAgICByZXR1cm4gcmVzOwogICAgICB9KS5jYXRjaChmdW5jdGlvbiAoKSB7IHJldHVybiBjYWNoZXMubWF0Y2gocmVxKTsgfSkKICAgICk7CiAgICByZXR1cm47CiAgfQogIC8qIGV2ZXJ5dGhpbmcgZWxzZSBzYW1lLW9yaWdpbjogY2FjaGUgZmlyc3QsIGZpbGwgY2FjaGUgb24gbWlzcyAqLwogIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgY2FjaGVzLm1hdGNoKHJlcSkudGhlbihmdW5jdGlvbiAoaGl0KSB7CiAgICAgIHJldHVybiBoaXQgfHwgZmV0Y2gocmVxKS50aGVuKGZ1bmN0aW9uIChyZXMpIHsKICAgICAgICB2YXIgY29weSA9IHJlcy5jbG9uZSgpOwogICAgICAgIGNhY2hlcy5vcGVuKENBQ0hFKS50aGVuKGZ1bmN0aW9uIChjYWNoZSkgeyBjYWNoZS5wdXQocmVxLCBjb3B5KTsgfSk7CiAgICAgICAgcmV0dXJuIHJlczsKICAgICAgfSk7CiAgICB9KQogICk7Cn0pOwo= 複製過去）就會啟用離線快取；
      新版 service worker 接管時（原本已有舊版在控制頁面）也自動重載一次。 */
   if("serviceWorker" in navigator && /\.github\.io$/.test(window.location.hostname)){
     var hadController = !!navigator.serviceWorker.controller;
