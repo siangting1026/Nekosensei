@@ -2741,7 +2741,7 @@ function chipHtml(chip){
   var label = idx !== null ? "學「" + w + "」" : "唸「" + w + "」";
   var surface = w === "腹が立つ"
     ? "<ruby>腹<rt>はら</rt></ruby>が<ruby>立<rt>た</rt></ruby>つ" : rubyWord(w, r);
-  return '<button type="button" class="rel-chip jp" data-speak="' + w + '"' +
+  return '<button type="button" class="rel-chip jp" data-speak="' + r + '"' +
     (idx !== null ? ' data-jump="' + idx + '"' : '') +
     ' aria-label="' + label + '" title="' + label + '">' + surface +
     (sense ? '<span class="sense">' + sense + '</span>' : '') +
@@ -2915,8 +2915,10 @@ if(window.speechSynthesis){
     speechSynthesis.addEventListener("voiceschanged", pickJaVoice);
   else speechSynthesis.onvoiceschanged = pickJaVoice;
   /* 點按發生在播放之前，先趁這時把清單叫醒 */
-  document.addEventListener("pointerdown", function(){ pickJaVoice(); },
-    {passive:true});
+  document.addEventListener("pointerdown", function(){
+    pickJaVoice();
+    try{ ttsDict(); }catch(e){} /* 先把平假名轉換字典建好，點字時不用等 */
+  }, {passive:true});
 }
 function ttsBusy(){
   return !!(window.speechSynthesis &&
@@ -2932,8 +2934,268 @@ function stopPlaying(){
   if(playingBtn) playingBtn.classList.remove("playing");
   playingBtn = null;
 }
+/* ---------- TTS 只送平假名，絕不送漢字原文 ----------
+   手機語音只要看到漢字，就可能改用中文聲音唸（平假名則正常唸日文）。
+   所以所有語音在出口這裡統一轉成平假名讀音：
+   有 ruby 標注的直接取讀音；沒標注的先用標注器標音，
+   還剩漢字就查字典（人工詞＋閱讀單字＋單字庫）補讀音，
+   查不到的漢字直接拿掉，寧可少唸一個字也不唸中文。
+   數字和量詞也換成讀音（3時間→さんじかん），片假名換平假名。 */
+var TTS_MANUAL = {
+  "結婚":"けっこん","富士山":"ふじさん","寿司":"すし","嘘":"うそ",
+  "怖が":"こわが","怖い":"こわい","怖く":"こわく","怖か":"こわか",
+  "降り始め":"ふりはじめ","降り続け":"ふりつづけ","降り出し":"ふりだし",
+  "降りそう":"ふりそう","降り、":"ふり、","降られ":"ふられ",
+  "降ります":"ふります","降りまし":"ふりまし",
+  "降ら":"ふら","降っ":"ふっ","降る":"ふる","降れば":"ふれば",
+  "降りる":"おりる","降りて":"おりて","降りた":"おりた",
+  "止みそう":"やみそう","止んで":"やんで","止む":"やむ",
+  "歩け":"あるけ","歩く":"あるく","歩き":"あるき","歩い":"あるい","歩か":"あるか",
+  "叶い":"かない","叶う":"かなう","叶っ":"かなっ","叶わ":"かなわ",
+  "履い":"はい","履く":"はく","履き":"はき","履け":"はけ",
+  "来そう":"きそう","来ます":"きます","来まし":"きまし","来て":"きて",
+  "来た":"きた","来ない":"こない","来なか":"こなか","来る":"くる",
+  "来れば":"くれば","来られ":"こられ","来よう":"こよう",
+  "行方":"ゆくえ","行く末":"ゆくすえ","行か":"いか","行き":"いき",
+  "行く":"いく","行っ":"いっ","行け":"いけ","行こ":"いこ",
+  "開けれ":"あけれ","開け":"あけ",
+  "知り":"しり","知ら":"しら","知っ":"しっ","知る":"しる","知れ":"しれ",
+  "通じて":"つうじて","通して":"とおして","通じ":"つうじ",
+  "通る":"とおる","大通り":"おおどおり","人通り":"ひとどおり","通り":"とおり",
+  "方々":"かたがた","人々":"ひとびと","日々":"ひび","山々":"やまやま",
+  "国々":"くにぐに","様々":"さまざま","色々":"いろいろ","段々":"だんだん",
+  "益々":"ますます","近々":"ちかぢか","堂々":"どうどう","淡々":"たんたん",
+  "徐々":"じょじょ","別々":"べつべつ","各々":"おのおの","偶々":"たまたま",
+  "買い上げ":"かいあげ","売り上げ":"うりあげ","値上げ":"ねあげ",
+  "取り上げ":"とりあげ","持ち上げ":"もちあげ","見上げ":"みあげ",
+  "立ち上げ":"たちあげ","盛り上げ":"もりあげ","読み上げ":"よみあげ",
+  "書き上げ":"かきあげ","仕上げ":"しあげ","切り上げ":"きりあげ",
+  "流行":"りゅうこう","山田":"やまだ","田中":"たなか",
+  "申します":"もうします","申し":"もうし",
+  "参ります":"まいります","参り":"まいり",
+  "壊れ":"こわれ","壊す":"こわす","壊し":"こわし",
+  "入口":"いりぐち","入れ":"いれ","例えば":"たとえば","便り":"たより",
+  "お寺":"おてら","喉":"のど","声":"こえ","麺":"めん","栗":"くり",
+  "今日中":"きょうじゅう","世界中":"せかいじゅう","日本中":"にほんじゅう",
+  "一日中":"いちにちじゅう","一年中":"いちねんじゅう","夜中":"よなか",
+  "背中":"せなか","真ん中":"まんなか","お腹":"おなか","説明書":"せつめいしょ",
+  "の話":"のはなし","話を":"はなしを","話は":"はなしは","話が":"はなしが",
+  "話に":"はなしに","話も":"はなしも","面白":"おもしろ","中国語":"ちゅうごくご",
+  "受付":"うけつけ","天使":"てんし","初心者":"しょしんしゃ",
+  "寺":"てら","品":"しな","組":"くみ","末":"すえ","図":"ず","説":"せつ",
+  "全":"ぜん","他":"ほか","生":"なま","便":"びん","節":"ふし","縁":"ふち",
+  "綿":"めん","量":"りょう","例":"れい"
+};
+/* 標注器標不到、字典也沒有的單一漢字，用常見讀法補上（只在最後補救時用） */
+var TTS_SINGLE = {
+  "上":"うえ","下":"した","中":"なか","大":"おお","小":"ちい","新":"あたら",
+  "古":"ふる","高":"たか","安":"やす","長":"なが","短":"みじか","早":"はや",
+  "遅":"おそ","強":"つよ","弱":"よわ","重":"おも","軽":"かる","明":"あか",
+  "暗":"くら","近":"ちか","遠":"とお","多":"おお","少":"すく","広":"ひろ",
+  "狭":"せま","深":"ふか","浅":"あさ","暑":"あつ","寒":"さむ","冷":"つめ",
+  "熱":"あつ","暖":"あたた","涼":"すず","忙":"いそが","楽":"たの","嬉":"うれ",
+  "悲":"かな","辛":"から","苦":"くる","甘":"あま","酸":"す","塩":"しお",
+  "味":"あじ","色":"いろ","音":"おと","顔":"かお","頭":"あたま","目":"め",
+  "耳":"みみ","鼻":"はな","口":"くち","手":"て","足":"あし","心":"こころ",
+  "力":"ちから","気":"き","空":"そら","海":"うみ","山":"やま","川":"かわ",
+  "森":"もり","花":"はな","草":"くさ","木":"き","雨":"あめ","雪":"ゆき",
+  "風":"かぜ","雲":"くも","星":"ほし","月":"つき","日":"ひ","朝":"あさ",
+  "夜":"よる","晩":"ばん","昼":"ひる","夕":"ゆう","春":"はる","夏":"なつ",
+  "秋":"あき","冬":"ふゆ","東":"ひがし","西":"にし","南":"みなみ","北":"きた",
+  "左":"ひだり","右":"みぎ","前":"まえ","後":"あと","内":"うち","外":"そと",
+  "間":"あいだ","側":"がわ","形":"かたち","物":"もの","事":"こと","所":"ところ",
+  "場":"ば","店":"みせ","車":"くるま","道":"みち","橋":"はし","港":"みなと",
+  "島":"しま","村":"むら","町":"まち","国":"くに","人":"ひと","男":"おとこ",
+  "女":"おんな","子":"こ","親":"おや","友":"とも","金":"かね","銀":"ぎん",
+  "鉄":"てつ","石":"いし","土":"つち","水":"みず","火":"ひ","光":"ひかり",
+  "影":"かげ","夢":"ゆめ","歌":"うた","詩":"し","絵":"え","本":"ほん",
+  "字":"じ","文":"ぶん","語":"ご","話":"はなし","言":"こと","聞":"き",
+  "見":"み","読":"よ","書":"か","買":"か","売":"う","作":"つく","会":"あ",
+  "知":"し","思":"おも","考":"かんが","感":"かん","愛":"あい","死":"し",
+  "病":"やまい","薬":"くすり","医":"い","体":"からだ","血":"ち","骨":"ほね",
+  "髪":"かみ","歯":"は","舌":"した","首":"くび","肩":"かた","腕":"うで",
+  "指":"ゆび","背":"せ","腹":"はら","胸":"むね","腰":"こし","膝":"ひざ",
+  "服":"ふく","靴":"くつ","帽":"ぼう","眼":"め","鏡":"かがみ","鍵":"かぎ",
+  "鞄":"かばん","傘":"かさ","机":"つくえ","椅":"い","窓":"まど","門":"もん",
+  "家":"いえ","部屋":"へや","庭":"にわ","壁":"かべ","床":"ゆか","屋":"や",
+  "飯":"めし","茶":"ちゃ","酒":"さけ","肉":"にく","魚":"さかな","鳥":"とり",
+  "犬":"いぬ","猫":"ねこ","馬":"うま","牛":"うし","豚":"ぶた","鶏":"にわとり",
+  "卵":"たまご","米":"こめ","麦":"むぎ","豆":"まめ","野":"の","畑":"はたけ",
+  "田":"た","池":"いけ","湖":"みずうみ","泉":"いずみ","滝":"たき","谷":"たに",
+  "崖":"がけ","砂":"すな","泥":"どろ","氷":"こおり","霧":"きり","雷":"かみなり",
+  "虹":"にじ","波":"なみ","潮":"しお","塩":"しお"
+};
+var TTS_DICT = null;
+function ttsDict(){
+  if(TTS_DICT) return TTS_DICT;
+  var d = {};
+  function add(surf, reading){
+    if(!surf || !reading || surf in d) return;
+    if(!/[\u4e00-\u9fff\u3400-\u4dbf々]/.test(surf)) return;
+    if(/[;；\s()（）]/.test(surf)) return;
+    d[surf] = reading;
+  }
+  Object.keys(TTS_MANUAL).forEach(function(k){ add(k, TTS_MANUAL[k]); });
+  Object.keys(FURI_MANUAL).forEach(function(k){
+    var v = FURI_MANUAL[k];
+    if(v.indexOf("<ruby>") !== -1)
+      add(k, readingOfRuby(k.replace(/[\u4e00-\u9fff\u3400-\u4dbf々]+/, v)));
+    else add(k, v);
+  });
+  if(typeof READING_VOCAB !== "undefined"){
+    Object.keys(READING_VOCAB).forEach(function(id){
+      var v = READING_VOCAB[id];
+      if(v.w && v.ruby) add(v.w, readingOfRuby(v.ruby));
+    });
+  }
+  WORDS.forEach(function(word){
+    add(word.w, word.r);
+    var st = furiStem(word.w, word.r || word.w);
+    if(st[0] !== word.w) add(st[0], st[1]);
+  });
+  Object.keys(TTS_SINGLE).forEach(function(k){ add(k, TTS_SINGLE[k]); });
+  TTS_DICT = d;
+  return d;
+}
+function ttsNumberKana(n){
+  n = parseInt(n, 10);
+  if(isNaN(n)) return "";
+  if(n === 0) return "れい";
+  var ones = ["","いち","に","さん","よん","ご","ろく","なな","はち","きゅう"];
+  function under10000(x){
+    var out = "";
+    var th = Math.floor(x / 1000), hu = Math.floor(x % 1000 / 100),
+        te = Math.floor(x % 100 / 10), on = x % 10;
+    if(th) out += th === 1 ? "せん" : th === 3 ? "さんぜん" :
+                   th === 8 ? "はっせん" : ones[th] + "せん";
+    if(hu) out += hu === 1 ? "ひゃく" : hu === 3 ? "さんびゃく" :
+                   hu === 6 ? "ろっぴゃく" : hu === 8 ? "はっぴゃく" :
+                   ones[hu] + "ひゃく";
+    if(te) out += te === 1 ? "じゅう" : ones[te] + "じゅう";
+    if(on) out += ones[on];
+    return out;
+  }
+  if(n >= 10000){
+    var man = Math.floor(n / 10000), rest = n % 10000;
+    return (man === 1 ? "いちまん" : under10000(man) + "まん") +
+           (rest ? under10000(rest) : "");
+  }
+  return under10000(n);
+}
+function ttsNumbers(t){
+  t = t.replace(/[０-９]/g, function(c){
+    return String.fromCharCode(c.charCodeAt(0) - 0xfee0);
+  });
+  t = t.replace(/(\d),(?=\d)/g, "$1");
+  function counter(unit, specials){
+    return function(m, n){
+      n = parseInt(n, 10);
+      return (specials && specials[n]) || (ttsNumberKana(n) + unit);
+    };
+  }
+  t = t.replace(/(\d+)\.(\d+)/g, function(m, a, b){
+    return ttsNumberKana(a) + "てん" +
+      b.split("").map(function(d){ return ttsNumberKana(d); }).join("");
+  });
+  t = t.replace(/(\d+)%|(\d+)％/g, function(m, a, b){
+    return ttsNumberKana(a || b) + "ぱーせんと";
+  });
+  t = t.replace(/1日につき/g, "いちにちにつき");
+  t = t.replace(/(\d+)時間/g, counter("じかん"));
+  t = t.replace(/(\d+)週間/g, counter("しゅうかん",
+    {1:"いっしゅうかん", 8:"はっしゅうかん", 10:"じゅっしゅうかん"}));
+  t = t.replace(/(\d+)(?:か月|ヶ月|ヵ月)/g, counter("かげつ",
+    {1:"いっかげつ", 6:"ろっかげつ", 8:"はっかげつ", 10:"じゅっかげつ"}));
+  t = t.replace(/(\d+)日間/g, counter("にちかん"));
+  t = t.replace(/(\d+)通り/g, counter("とおり",
+    {1:"ひととおり", 2:"ふたとおり"}));
+  t = t.replace(/(\d+)対(\d+)/g, function(m, a, b){
+    return ttsNumberKana(a) + "たい" + ttsNumberKana(b);
+  });
+  t = t.replace(/(\d+)人/g, counter("にん",
+    {1:"ひとり", 2:"ふたり", 4:"よにん", 7:"しちにん", 9:"くにん"}));
+  t = t.replace(/(\d+)月/g, counter("がつ",
+    {4:"しがつ", 7:"しちがつ", 9:"くがつ"}));
+  t = t.replace(/(\d+)日/g, counter("にち",
+    {1:"ついたち", 2:"ふつか", 3:"みっか", 4:"よっか", 5:"いつか",
+     6:"むいか", 7:"なのか", 8:"ようか", 9:"ここのか", 10:"とおか",
+     14:"じゅうよっか", 20:"はつか", 24:"にじゅうよっか"}));
+  t = t.replace(/(\d+)年/g, counter("ねん",
+    {4:"よねん", 7:"ななねん", 9:"きゅうねん"}));
+  t = t.replace(/(\d+)時/g, counter("じ",
+    {4:"よじ", 7:"しちじ", 9:"くじ"}));
+  t = t.replace(/(\d+)分/g, counter("ふん",
+    {1:"いっぷん", 3:"さんぷん", 4:"よんぷん", 6:"ろっぷん",
+     8:"はっぷん", 10:"じゅっぷん"}));
+  t = t.replace(/(\d+)秒/g, counter("びょう"));
+  t = t.replace(/(\d+)回/g, counter("かい",
+    {1:"いっかい", 6:"ろっかい", 8:"はっかい", 10:"じゅっかい"}));
+  t = t.replace(/(\d+)泊/g, counter("はく",
+    {1:"いっぱく", 6:"ろっぱく", 8:"はっぱく", 10:"じゅっぱく"}));
+  t = t.replace(/(\d+)歳/g, counter("さい",
+    {1:"いっさい", 8:"はっさい", 10:"じゅっさい", 20:"はたち"}));
+  t = t.replace(/(\d+)本/g, counter("ほん",
+    {1:"いっぽん", 3:"さんぼん", 6:"ろっぽん", 8:"はっぽん", 10:"じゅっぽん"}));
+  t = t.replace(/(\d+)個/g, counter("こ",
+    {1:"いっこ", 6:"ろっこ", 8:"はっこ", 10:"じゅっこ"}));
+  t = t.replace(/(\d+)冊/g, counter("さつ",
+    {1:"いっさつ", 8:"はっさつ", 10:"じゅっさつ"}));
+  t = t.replace(/(\d+)匹/g, counter("ひき",
+    {1:"いっぴき", 3:"さんびき", 6:"ろっぴき", 8:"はっぴき", 10:"じゅっぴき"}));
+  t = t.replace(/(\d+)杯/g, counter("はい",
+    {1:"いっぱい", 3:"さんばい", 6:"ろっぱい", 8:"はっぱい", 10:"じゅっぱい"}));
+  t = t.replace(/(\d+)階/g, counter("かい",
+    {1:"いっかい", 3:"さんがい", 6:"ろっかい", 8:"はっかい", 10:"じゅっかい"}));
+  t = t.replace(/(\d+)枚/g, counter("まい"));
+  t = t.replace(/(\d+)台/g, counter("だい"));
+  t = t.replace(/(\d+)円/g, counter("えん"));
+  t = t.replace(/(\d+)度/g, counter("ど"));
+  t = t.replace(/(\d+)番/g, counter("ばん"));
+  t = t.replace(/(\d+)号/g, counter("ごう"));
+  t = t.replace(/(\d+)割/g, counter("わり"));
+  t = t.replace(/(\d+)軒/g, counter("けん"));
+  t = t.replace(/\d+/g, function(m){ return ttsNumberKana(m); });
+  return t;
+}
+function ttsKana(text){
+  var t = String(text || "");
+  if(!t.trim()) return "";
+  if(t.indexOf("<ruby>") !== -1 || t.indexOf("<rt>") !== -1){
+    t = readingOfRuby(t);
+  } else {
+    /* 標注器會標錯或標不到的詞，先換成讀音再標注（長的先換） */
+    Object.keys(TTS_MANUAL).filter(function(k){ return k.length >= 2; })
+      .sort(function(a, b){ return b.length - a.length; })
+      .forEach(function(k){ t = t.split(k).join(TTS_MANUAL[k]); });
+    t = ttsNumbers(t);
+    t = readingOfRuby(annotateFuri(t));
+  }
+  t = ttsNumbers(t);
+  /* 還剩漢字：查字典補讀音（最長比對），查不到就拿掉，絕不送漢字給語音 */
+  if(/[\u4e00-\u9fff\u3400-\u4dbf々]/.test(t)){
+    var dict = ttsDict(), out = "", i = 0;
+    while(i < t.length){
+      var ch = t.charAt(i);
+      if(!/[\u4e00-\u9fff\u3400-\u4dbf々]/.test(ch)){ out += ch; i++; continue; }
+      var hit = null;
+      for(var len = Math.min(8, t.length - i); len >= 1; len--){
+        var sub = t.substr(i, len);
+        if(sub in dict){ hit = sub; break; }
+      }
+      if(hit){ out += dict[hit]; i += hit.length; }
+      else i++; /* 查不到讀音的漢字不唸，也不用中文唸 */
+    }
+    t = out;
+  }
+  /* 片假名換平假名，送出的只有平假名讀音 */
+  t = t.replace(/[ァ-ヶ]/g, function(c){
+    return String.fromCharCode(c.charCodeAt(0) - 0x60);
+  }).replace(/ゖ/g, "け").replace(/ゎ/g, "わ")
+    .replace(/[〜～＿]/g, "").replace(/\s+/g, " ");
+  return t.trim();
+}
 function speakJP(text, btn, rate){
-  text = (text || "").trim();
+  text = ttsKana(text);
   if(!text || !window.speechSynthesis) return;
   var wasSpeaking = speechSynthesis.speaking || speechSynthesis.pending;
   if(speakTimer){ clearTimeout(speakTimer); speakTimer = null; }
@@ -3109,7 +3371,7 @@ function startTimer(){
 }
 
 /* ---------- 學習紀錄保存（localStorage，關掉再打開還在） ---------- */
-var APP_VERSION = "2026.12.31-3";
+var APP_VERSION = "2026.12.31-4";
 var STORE_KEY = "neko-sensei-nihongo-v1";
 function todayKey(){
   var d = new Date();
@@ -3428,14 +3690,14 @@ document.getElementById("word-audio-btn").addEventListener("click", function(){
   playAudio(wordAudioSrc(current()), this, 1, current().r || current().w);
 });
 document.getElementById("ex-audio-btn").addEventListener("click", function(){
-  playAudio(exAudioSrc(current()), this, 1, current().ex);
+  playAudio(exAudioSrc(current()), this, 1, current().exFuri);
 });
 /* 點大字唸單字、點例句唸例句 */
 tapSpeak(document.getElementById("fc-word"), function(el){
   if(queue.length) playAudio(wordAudioSrc(current()), el, 1, current().r || current().w);
 }, "點按播放單字語音");
 tapSpeak(document.getElementById("fc-example"), function(el){
-  if(queue.length) playAudio(exAudioSrc(current()), el, 1, current().ex);
+  if(queue.length) playAudio(exAudioSrc(current()), el, 1, current().exFuri);
 }, "點按播放例句語音");
 document.getElementById("got-btn").addEventListener("click", function(){
   if(!queue.length) return;
@@ -3831,8 +4093,8 @@ function renderGrammarLessons(start, todays){
     card.querySelector(".e2").innerHTML = annotateFuri(L[5]);
     card.querySelector(".z2").textContent = L[6];
     card.querySelector(".n").innerHTML = annotateNote(L[7]);
-    tapSpeak(card.querySelector(".e1"), function(el){ playAudio(null, el, 1, L[3]); }, "點按播放例句語音");
-    tapSpeak(card.querySelector(".e2"), function(el){ playAudio(null, el, 1, L[5]); }, "點按播放例句語音");
+    tapSpeak(card.querySelector(".e1"), function(el){ playAudio(null, el, 1, annotateFuri(L[3])); }, "點按播放例句語音");
+    tapSpeak(card.querySelector(".e2"), function(el){ playAudio(null, el, 1, annotateFuri(L[5])); }, "點按播放例句語音");
     wrap.appendChild(card);
   });
 }
@@ -4577,6 +4839,12 @@ function paraPlain(para){
     return stripFuri(typeof seg === "string" ? seg : seg.h);
   }).join("");
 }
+/* 唸段落時送標了平假名的版本，語音只唸讀音、不唸漢字原文 */
+function paraRuby(para){
+  return para.segs.map(function(seg){
+    return typeof seg === "string" ? seg : seg.h;
+  }).join("");
+}
 /* 片假名換平假名（口說比對用） */
 function kataToHira(t){
   return t.replace(/[ァ-ヶ]/g, function(c){
@@ -4688,7 +4956,7 @@ function renderReading(scrollToArticle){
   }
   card.querySelector("h3").innerHTML = annotateFuri(r.jp);
   tapSpeak(card.querySelector("h3"), function(el){
-    playAudio(null, el, 1, r.jp);
+    playAudio(null, el, 1, annotateFuri(r.jp));
   }, "點按播放文章標題");
   card.querySelector(".r-sub").textContent = ""; card.querySelector(".r-sub").style.display = "none";
   var body = card.querySelector(".r-body");
@@ -4720,7 +4988,7 @@ function renderReading(scrollToArticle){
     block.appendChild(txt);
     /* 點句子唸整段（底色單字另外開說明，不會觸發這裡） */
     tapSpeak(txt, function(el){
-      playAudio(null, el, 1, paraPlain(para));
+      playAudio(null, el, 1, paraRuby(para));
     });
     /* 平假名與翻譯各自一個按鈕：按「平假名」只在漢字上方標讀音，
        段落底下不再重複整段平假名；中文翻譯才顯示在段落下面。 */
@@ -4758,7 +5026,7 @@ function renderReading(scrollToArticle){
     listen.className = "para-tool listen";
     listen.innerHTML = speakerSvg + "唸這一段";
     listen.addEventListener("click", function(){
-      playAudio(null, this, 1, paraPlain(para));
+      playAudio(null, this, 1, paraRuby(para));
     });
     tools.appendChild(listen);
     block.appendChild(tools);
@@ -4796,7 +5064,7 @@ function renderReading(scrollToArticle){
     block.innerHTML = '<div class="q jp"></div><div class="q-opts"></div><div class="q-feed" aria-live="polite"></div>';
     block.querySelector(".q").innerHTML = annotateFuri(q.q);
     tapSpeak(block.querySelector(".q"), function(el){
-      playAudio(null, el, 1, q.q);
+      playAudio(null, el, 1, annotateFuri(q.q));
     }, "點按播放題目");
     var opts = block.querySelector(".q-opts");
     var feed = block.querySelector(".q-feed");
@@ -4827,7 +5095,7 @@ function renderReading(scrollToArticle){
 }
 document.getElementById("read-all-btn").addEventListener("click", function(){
   var r = READINGS[currentReading];
-  playAudio(null, this, 1, r.paras.map(paraPlain).join(""));
+  playAudio(null, this, 1, r.paras.map(paraRuby).join(""));
 });
 buildReadingPicker();
 renderReading(false);
@@ -4944,7 +5212,7 @@ function openWordSheet(id){
   wordSheet.hidden = false;
   sheetBackdrop.hidden = false;
   /* 點字打開說明時，直接唸出這個單字 */
-  playAudio(null, document.getElementById("sheet-word"), 1, sheetVocab.r || sheetVocab.w);
+  playAudio(null, document.getElementById("sheet-word"), 1, sheetVocab.r || readingOfRuby(sheetVocab.ruby));
   document.getElementById("sheet-close").focus();
 }
 function closeWordSheet(){
@@ -4958,17 +5226,17 @@ document.addEventListener("keydown", function(e){
   if(e.key === "Escape" && !wordSheet.hidden) closeWordSheet();
 });
 document.getElementById("sheet-speak-word").addEventListener("click", function(){
-  if(sheetVocab) playAudio(null, this, 1, sheetVocab.r || sheetVocab.w);
+  if(sheetVocab) playAudio(null, this, 1, sheetVocab.r || readingOfRuby(sheetVocab.ruby));
 });
 document.getElementById("sheet-speak-ex").addEventListener("click", function(){
-  if(sheetVocab) playAudio(null, this, 1, sheetVocab.ex);
+  if(sheetVocab) playAudio(null, this, 1, sheetVocab.exFuri);
 });
 /* 說明卡裡也可以點字唸、點例句唸 */
 tapSpeak(document.getElementById("sheet-word"), function(el){
-  if(sheetVocab) playAudio(null, el, 1, sheetVocab.r || sheetVocab.w);
+  if(sheetVocab) playAudio(null, el, 1, sheetVocab.r || readingOfRuby(sheetVocab.ruby));
 }, "點按播放單字語音");
 tapSpeak(document.getElementById("sheet-ex"), function(el){
-  if(sheetVocab) playAudio(null, el, 1, sheetVocab.ex);
+  if(sheetVocab) playAudio(null, el, 1, sheetVocab.exFuri);
 }, "點按播放例句語音");
 
 
@@ -5003,7 +5271,7 @@ function vocabQuizItems(){
       hint: "選出正確的單字填進去。意思提示：" + w.m,
       opts: shuffle([w.w].concat(wrong)),
       ans: w.w,
-      speak: w.ex,
+      speak: w.exFuri,
       feed: "「" + w.w + "」＝" + w.m + "。例句：「" + w.ex + "」"
     };
   });
@@ -5485,10 +5753,10 @@ SCENARIOS.forEach(function(sc, idx){
   box.querySelector(".example-box .zh").textContent = sc.exampleZh;
   /* 點對方的句子唸那句，點範例回答唸範例 */
   tapSpeak(box.querySelector(".bubble .line"), function(el){
-    playAudio(null, el, 1, sc.line);
+    playAudio(null, el, 1, sc.lineFuri);
   }, "點按播放對方的話");
   tapSpeak(box.querySelector(".example-box .line"), function(el){
-    playAudio(null, el, 1, sc.example);
+    playAudio(null, el, 1, sc.exampleFuri);
   }, "點按播放範例回答");
   var status = box.querySelector(".status");
   var thinkBar = box.querySelector(".think-bar");
@@ -5497,7 +5765,7 @@ SCENARIOS.forEach(function(sc, idx){
   var thinkTimer = null;
 
   box.querySelector(".start-btn2").addEventListener("click", function(){
-    playAudio(null, this, 1, sc.line);
+    playAudio(null, this, 1, sc.lineFuri);
     clearInterval(thinkTimer);
     var left = 5;
     thinkBar.style.display = "block";
@@ -5549,7 +5817,7 @@ SCENARIOS.forEach(function(sc, idx){
     this.setAttribute("aria-expanded", show ? "true" : "false");
   });
   box.querySelector(".ex-listen").addEventListener("click", function(){
-    playAudio(null, this, 1, sc.example);
+    playAudio(null, this, 1, sc.exampleFuri);
   });
   attachRecognizer(box.querySelector(".rec-btn"), status, box.querySelector(".rec-feedback"), sc.example, sc.exampleZh);
   scenarioList.appendChild(box);
@@ -5573,13 +5841,13 @@ SPEAKING.forEach(function(wordIdx){
   box.querySelector(".jp-line").innerHTML = word.exFuri;
   box.querySelector(".zh").textContent = word.exZh;
   tapSpeak(box.querySelector(".jp-line"), function(el){
-    playAudio(exAudioSrc(word), el, 1, word.ex);
+    playAudio(exAudioSrc(word), el, 1, word.exFuri);
   }, "點按播放這句");
   box.querySelector(".listen-btn").addEventListener("click", function(){
-    playAudio(exAudioSrc(word), this, 1, word.ex);
+    playAudio(exAudioSrc(word), this, 1, word.exFuri);
   });
   box.querySelector(".slow-btn").addEventListener("click", function(){
-    playAudio(exAudioSrc(word), this, 0.7, word.ex);
+    playAudio(exAudioSrc(word), this, 0.7, word.exFuri);
   });
   attachRecognizer(box.querySelector(".rec-btn"), box.querySelector(".status"), box.querySelector(".rec-feedback"), word.ex, word.exZh);
   shadowList.appendChild(box);
@@ -5595,7 +5863,11 @@ renderWordList();
    一發現新版就先存學習紀錄、顯示「正在自動更新」，然後自己重載，
    不用使用者按任何按鈕。重載時帶上 ?v=新版本 繞過舊快取；
    若重載後還是舊版（網址已有該版本參數），就停下來顯示手動更新按鈕，
-   不會無限重載。 */
+   不會無限重載。
+   檢查方式：直接抓 index.html 本身（cache:"no-store" 繞過快取），
+   讀裡面的 APP_VERSION 版本標記來比對。不依賴 version.json、
+   sw.js 等外部檔案——部署到 GitHub Pages 的只有單一 index.html，
+   抓外部檔案只會失敗、永遠更新不了。 */
 (function(){
   var label = document.getElementById("app-version");
   if(label) label.textContent = "版本 " + APP_VERSION;
@@ -5603,7 +5875,8 @@ renderWordList();
   var bannerText = banner ? banner.querySelector("span") : null;
   var reloadBtn = document.getElementById("update-reload");
   var updating = false;
-  var registration = null;
+  var checking = false;
+  var lastCheck = 0;
 
   function alreadyTried(version){
     try{
@@ -5639,18 +5912,29 @@ renderWordList();
       window.location.pathname + "?v=" + encodeURIComponent(APP_VERSION) +
       "&t=" + Date.now());
   });
+  function indexHtmlUrl(){
+    var path = window.location.pathname || "/";
+    if(/\/$/.test(path)) path += "index.html";
+    else if(!/\.html?$/i.test(path)) path += "/index.html";
+    return path + "?check=" + Date.now();
+  }
   function checkUpdate(){
-    if(updating) return;
-    if(registration && registration.update) registration.update().catch(function(){});
-    if(!window.fetch) return;
-    fetch("data:application/json;base64,eyJ2ZXJzaW9uIjoiMjAyNi4xMi4zMS0zIn0=" + Date.now(), {cache:"no-store"})
-      .then(function(r){ return r.ok ? r.json() : null; })
-      .then(function(data){
-        if(data && data.version && data.version !== APP_VERSION){
-          applyUpdate(data.version);
+    if(updating || checking || !window.fetch) return;
+    /* 回到 App 時 focus 和 visibilitychange 常一起觸發，10 秒內只抓一次 */
+    if(Date.now() - lastCheck < 10000) return;
+    lastCheck = Date.now();
+    checking = true;
+    fetch(indexHtmlUrl(), {cache:"no-store"})
+      .then(function(r){ return r.ok ? r.text() : null; })
+      .then(function(html){
+        checking = false;
+        if(!html) return;
+        var m = html.match(/APP_VERSION\s*=\s*"([^"]+)"/);
+        if(m && m[1] && m[1] !== APP_VERSION){
+          applyUpdate(m[1]);
         }
       })
-      .catch(function(){ /* 離線或檢查不到就照常使用 */ });
+      .catch(function(){ checking = false; /* 離線或檢查不到就照常使用 */ });
   }
   checkUpdate();
   document.addEventListener("visibilitychange", function(){
@@ -5659,26 +5943,6 @@ renderWordList();
   window.addEventListener("focus", checkUpdate);
   window.addEventListener("online", checkUpdate);
   setInterval(checkUpdate, 5 * 60 * 1000);
-  /* 部署到 GitHub Pages 時，根目錄放 sw.js（data:application/javascript;base64,Lyog54yr5YWI55Sf5pel6KqeIHNlcnZpY2Ugd29ya2VyLgogICBEZXBsb3kgbm90ZTogY29weSB0aGlzIGZpbGUgdG8gdGhlIHNpdGUgcm9vdCBhcyBzdy5qcyAobmV4dCB0byBpbmRleC5odG1sKQogICB3aGVuIHB1Ymxpc2hpbmcgdG8gR2l0SHViIFBhZ2VzLCBzbyBpdHMgc2NvcGUgY292ZXJzIHRoZSB3aG9sZSBhcHAuCiAgIEJ1bXAgQ0FDSEUgd2hlbiBBUFBfVkVSU0lPTiBpbiBpbmRleC5odG1sIGNoYW5nZXMuICovCnZhciBDQUNIRSA9ICJuZWtvLXNlbnNlaS0yMDI2LjEyLjMxLTMiOwp2YXIgQ09SRSA9IFsKICAiLi8iLAogICIuL2luZGV4Lmh0bWwiLAogICIuL2Fzc2V0cy9tYW5pZmVzdC53ZWJtYW5pZmVzdCIsCiAgIi4vYXNzZXRzL3ZlcnNpb24uanNvbiIsCiAgIi4vYXNzZXRzL2ljb24tMTkyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tNTEyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tMTgwLnBuZyIsCiAgIi4vYXNzZXRzL2xvZ28tbmVrby1zZW5zZWkud2VicCIsCiAgIi4vYXNzZXRzL2NhdC13YXZpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXNpdHRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXJlYWRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LWp1bXBpbmctZnVsbC53ZWJwIgpdOwoKc2VsZi5hZGRFdmVudExpc3RlbmVyKCJpbnN0YWxsIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7CiAgICAgIHJldHVybiBjYWNoZS5hZGRBbGwoQ09SRS5tYXAoZnVuY3Rpb24gKHUpIHsKICAgICAgICByZXR1cm4gbmV3IFJlcXVlc3QodSwgeyBjYWNoZTogInJlbG9hZCIgfSk7CiAgICAgIH0pKTsKICAgIH0pCiAgICAgIC50aGVuKGZ1bmN0aW9uICgpIHsgcmV0dXJuIHNlbGYuc2tpcFdhaXRpbmcoKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiYWN0aXZhdGUiLCBmdW5jdGlvbiAoZXZlbnQpIHsKICBldmVudC53YWl0VW50aWwoCiAgICBjYWNoZXMua2V5cygpLnRoZW4oZnVuY3Rpb24gKGtleXMpIHsKICAgICAgcmV0dXJuIFByb21pc2UuYWxsKGtleXMubWFwKGZ1bmN0aW9uIChrZXkpIHsKICAgICAgICByZXR1cm4ga2V5ID09PSBDQUNIRSA/IG51bGwgOiBjYWNoZXMuZGVsZXRlKGtleSk7CiAgICAgIH0pKTsKICAgIH0pLnRoZW4oZnVuY3Rpb24gKCkgeyByZXR1cm4gc2VsZi5jbGllbnRzLmNsYWltKCk7IH0pCiAgKTsKfSk7CgpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoImZldGNoIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgdmFyIHJlcSA9IGV2ZW50LnJlcXVlc3Q7CiAgaWYgKHJlcS5tZXRob2QgIT09ICJHRVQiKSByZXR1cm47CiAgdmFyIHVybCA9IG5ldyBVUkwocmVxLnVybCk7CiAgaWYgKHVybC5vcmlnaW4gIT09IHNlbGYubG9jYXRpb24ub3JpZ2luKSByZXR1cm47CiAgLyogdmVyc2lvbi5qc29uIGFuZCB0aGUgcGFnZSBpdHNlbGY6IG5ldHdvcmsgZmlyc3Qgc28gdXBkYXRlcyBzaG93IHVwICovCiAgaWYgKHVybC5wYXRobmFtZS5lbmRzV2l0aCgidmVyc2lvbi5qc29uIikgfHwgcmVxLm1vZGUgPT09ICJuYXZpZ2F0ZSIpIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBmZXRjaChyZXEudXJsLCB7IGNhY2hlOiAibm8tc3RvcmUiIH0pLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgIHZhciBjb3B5ID0gcmVzLmNsb25lKCk7CiAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dChyZXEsIGNvcHkpOyB9KTsKICAgICAgICByZXR1cm4gcmVzOwogICAgICB9KS5jYXRjaChmdW5jdGlvbiAoKSB7IHJldHVybiBjYWNoZXMubWF0Y2gocmVxKTsgfSkKICAgICk7CiAgICByZXR1cm47CiAgfQogIC8qIGV2ZXJ5dGhpbmcgZWxzZSBzYW1lLW9yaWdpbjogY2FjaGUgZmlyc3QsIGZpbGwgY2FjaGUgb24gbWlzcyAqLwogIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgY2FjaGVzLm1hdGNoKHJlcSkudGhlbihmdW5jdGlvbiAoaGl0KSB7CiAgICAgIHJldHVybiBoaXQgfHwgZmV0Y2gocmVxKS50aGVuKGZ1bmN0aW9uIChyZXMpIHsKICAgICAgICB2YXIgY29weSA9IHJlcy5jbG9uZSgpOwogICAgICAgIGNhY2hlcy5vcGVuKENBQ0hFKS50aGVuKGZ1bmN0aW9uIChjYWNoZSkgeyBjYWNoZS5wdXQocmVxLCBjb3B5KTsgfSk7CiAgICAgICAgcmV0dXJuIHJlczsKICAgICAgfSk7CiAgICB9KQogICk7Cn0pOwo= 複製過去）就會啟用離線快取；
-     新版 service worker 接管時（原本已有舊版在控制頁面）也自動重載一次。 */
-  if("serviceWorker" in navigator && /\.github\.io$/.test(window.location.hostname)){
-    var hadController = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener("controllerchange", function(){
-      if(hadController && !updating){
-        updating = true;
-        try{ saveState(); }catch(e){}
-        window.location.reload();
-      }
-    });
-    window.addEventListener("load", function(){
-      navigator.serviceWorker.register("sw.js", {updateViaCache:"none"})
-        .then(function(reg){
-          registration = reg;
-          if(reg.update) reg.update().catch(function(){});
-        })
-        .catch(function(){});
-    });
-  }
 })();
 </script>
 </body>
