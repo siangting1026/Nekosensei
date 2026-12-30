@@ -3033,7 +3033,7 @@ function startTimer(){
 }
 
 /* ---------- 學習紀錄保存（localStorage，關掉再打開還在） ---------- */
-var APP_VERSION = "2026.12.30-3";
+var APP_VERSION = "2026.12.30-4";
 var STORE_KEY = "neko-sensei-nihongo-v1";
 function todayKey(){
   var d = new Date();
@@ -5514,23 +5514,64 @@ updateDaily();
 updateRecordSummary();
 renderWordList();
 
-/* ---------- 版本標記與自動更新檢查 ---------- */
+/* ---------- 版本標記與自動更新 ----------
+   開啟 App、回到 App、恢復連線、每 5 分鐘檢查一次新版本；
+   一發現新版就先存學習紀錄、顯示「正在自動更新」，然後自己重載，
+   不用使用者按任何按鈕。重載時帶上 ?v=新版本 繞過舊快取；
+   若重載後還是舊版（網址已有該版本參數），就停下來顯示手動更新按鈕，
+   不會無限重載。 */
 (function(){
   var label = document.getElementById("app-version");
   if(label) label.textContent = "版本 " + APP_VERSION;
   var banner = document.getElementById("update-banner");
+  var bannerText = banner ? banner.querySelector("span") : null;
   var reloadBtn = document.getElementById("update-reload");
+  var updating = false;
+  var registration = null;
+
+  function alreadyTried(version){
+    try{
+      return new URLSearchParams(window.location.search).get("v") === version;
+    }catch(e){ return false; }
+  }
+  function applyUpdate(version){
+    if(updating) return;
+    if(alreadyTried(version)){
+      /* 已經為這個版本重載過卻還是舊版：不要再自動重載，交給手動按鈕 */
+      if(banner){
+        if(bannerText) bannerText.textContent = "有新版本可以用了";
+        banner.hidden = false;
+      }
+      return;
+    }
+    updating = true;
+    try{ saveState(); }catch(e){}
+    if(banner){
+      if(bannerText) bannerText.textContent = "正在自動更新到新版本…";
+      if(reloadBtn) reloadBtn.hidden = true;
+      banner.hidden = false;
+    }
+    /* 稍等一下讓提示看得見，再帶版本參數重載抓新版 */
+    setTimeout(function(){
+      window.location.replace(
+        window.location.pathname + "?v=" + encodeURIComponent(version));
+    }, 600);
+  }
   if(reloadBtn) reloadBtn.addEventListener("click", function(){
-    saveState();
-    window.location.reload();
+    try{ saveState(); }catch(e){}
+    window.location.replace(
+      window.location.pathname + "?v=" + encodeURIComponent(APP_VERSION) +
+      "&t=" + Date.now());
   });
   function checkUpdate(){
+    if(updating) return;
+    if(registration && registration.update) registration.update().catch(function(){});
     if(!window.fetch) return;
-    fetch("data:application/json;base64,eyJ2ZXJzaW9uIjoiMjAyNi4xMi4zMC0zIn0=" + Date.now(), {cache:"no-store"})
+    fetch("data:application/json;base64,eyJ2ZXJzaW9uIjoiMjAyNi4xMi4zMC00In0=" + Date.now(), {cache:"no-store"})
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(data){
-        if(data && data.version && data.version !== APP_VERSION && banner){
-          banner.hidden = false;
+        if(data && data.version && data.version !== APP_VERSION){
+          applyUpdate(data.version);
         }
       })
       .catch(function(){ /* 離線或檢查不到就照常使用 */ });
@@ -5539,10 +5580,27 @@ renderWordList();
   document.addEventListener("visibilitychange", function(){
     if(document.visibilityState === "visible") checkUpdate();
   });
-  /* 部署到 GitHub Pages 時，根目錄放 sw.js（data:application/javascript;base64,Lyog54yr5YWI55Sf5pel6KqeIHNlcnZpY2Ugd29ya2VyLgogICBEZXBsb3kgbm90ZTogY29weSB0aGlzIGZpbGUgdG8gdGhlIHNpdGUgcm9vdCBhcyBzdy5qcyAobmV4dCB0byBpbmRleC5odG1sKQogICB3aGVuIHB1Ymxpc2hpbmcgdG8gR2l0SHViIFBhZ2VzLCBzbyBpdHMgc2NvcGUgY292ZXJzIHRoZSB3aG9sZSBhcHAuCiAgIEJ1bXAgQ0FDSEUgd2hlbiBBUFBfVkVSU0lPTiBpbiBpbmRleC5odG1sIGNoYW5nZXMuICovCnZhciBDQUNIRSA9ICJuZWtvLXNlbnNlaS0yMDI2LjEyLjMwLTMiOwp2YXIgQ09SRSA9IFsKICAiLi8iLAogICIuL2luZGV4Lmh0bWwiLAogICIuL2Fzc2V0cy9tYW5pZmVzdC53ZWJtYW5pZmVzdCIsCiAgIi4vYXNzZXRzL3ZlcnNpb24uanNvbiIsCiAgIi4vYXNzZXRzL2ljb24tMTkyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tNTEyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tMTgwLnBuZyIsCiAgIi4vYXNzZXRzL2xvZ28tbmVrby1zZW5zZWkud2VicCIsCiAgIi4vYXNzZXRzL2NhdC13YXZpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXNpdHRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXJlYWRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LWp1bXBpbmctZnVsbC53ZWJwIgpdOwoKc2VsZi5hZGRFdmVudExpc3RlbmVyKCJpbnN0YWxsIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IHJldHVybiBjYWNoZS5hZGRBbGwoQ09SRSk7IH0pCiAgICAgIC50aGVuKGZ1bmN0aW9uICgpIHsgcmV0dXJuIHNlbGYuc2tpcFdhaXRpbmcoKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiYWN0aXZhdGUiLCBmdW5jdGlvbiAoZXZlbnQpIHsKICBldmVudC53YWl0VW50aWwoCiAgICBjYWNoZXMua2V5cygpLnRoZW4oZnVuY3Rpb24gKGtleXMpIHsKICAgICAgcmV0dXJuIFByb21pc2UuYWxsKGtleXMubWFwKGZ1bmN0aW9uIChrZXkpIHsKICAgICAgICByZXR1cm4ga2V5ID09PSBDQUNIRSA/IG51bGwgOiBjYWNoZXMuZGVsZXRlKGtleSk7CiAgICAgIH0pKTsKICAgIH0pLnRoZW4oZnVuY3Rpb24gKCkgeyByZXR1cm4gc2VsZi5jbGllbnRzLmNsYWltKCk7IH0pCiAgKTsKfSk7CgpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoImZldGNoIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgdmFyIHJlcSA9IGV2ZW50LnJlcXVlc3Q7CiAgaWYgKHJlcS5tZXRob2QgIT09ICJHRVQiKSByZXR1cm47CiAgdmFyIHVybCA9IG5ldyBVUkwocmVxLnVybCk7CiAgaWYgKHVybC5vcmlnaW4gIT09IHNlbGYubG9jYXRpb24ub3JpZ2luKSByZXR1cm47CiAgLyogdmVyc2lvbi5qc29uIGFuZCB0aGUgcGFnZSBpdHNlbGY6IG5ldHdvcmsgZmlyc3Qgc28gdXBkYXRlcyBzaG93IHVwICovCiAgaWYgKHVybC5wYXRobmFtZS5lbmRzV2l0aCgidmVyc2lvbi5qc29uIikgfHwgcmVxLm1vZGUgPT09ICJuYXZpZ2F0ZSIpIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBmZXRjaChyZXEpLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgIHZhciBjb3B5ID0gcmVzLmNsb25lKCk7CiAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dChyZXEsIGNvcHkpOyB9KTsKICAgICAgICByZXR1cm4gcmVzOwogICAgICB9KS5jYXRjaChmdW5jdGlvbiAoKSB7IHJldHVybiBjYWNoZXMubWF0Y2gocmVxKTsgfSkKICAgICk7CiAgICByZXR1cm47CiAgfQogIC8qIGV2ZXJ5dGhpbmcgZWxzZSBzYW1lLW9yaWdpbjogY2FjaGUgZmlyc3QsIGZpbGwgY2FjaGUgb24gbWlzcyAqLwogIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgY2FjaGVzLm1hdGNoKHJlcSkudGhlbihmdW5jdGlvbiAoaGl0KSB7CiAgICAgIHJldHVybiBoaXQgfHwgZmV0Y2gocmVxKS50aGVuKGZ1bmN0aW9uIChyZXMpIHsKICAgICAgICB2YXIgY29weSA9IHJlcy5jbG9uZSgpOwogICAgICAgIGNhY2hlcy5vcGVuKENBQ0hFKS50aGVuKGZ1bmN0aW9uIChjYWNoZSkgeyBjYWNoZS5wdXQocmVxLCBjb3B5KTsgfSk7CiAgICAgICAgcmV0dXJuIHJlczsKICAgICAgfSk7CiAgICB9KQogICk7Cn0pOwo= 複製過去）就會啟用離線快取 */
+  window.addEventListener("focus", checkUpdate);
+  window.addEventListener("online", checkUpdate);
+  setInterval(checkUpdate, 5 * 60 * 1000);
+  /* 部署到 GitHub Pages 時，根目錄放 sw.js（data:application/javascript;base64,Lyog54yr5YWI55Sf5pel6KqeIHNlcnZpY2Ugd29ya2VyLgogICBEZXBsb3kgbm90ZTogY29weSB0aGlzIGZpbGUgdG8gdGhlIHNpdGUgcm9vdCBhcyBzdy5qcyAobmV4dCB0byBpbmRleC5odG1sKQogICB3aGVuIHB1Ymxpc2hpbmcgdG8gR2l0SHViIFBhZ2VzLCBzbyBpdHMgc2NvcGUgY292ZXJzIHRoZSB3aG9sZSBhcHAuCiAgIEJ1bXAgQ0FDSEUgd2hlbiBBUFBfVkVSU0lPTiBpbiBpbmRleC5odG1sIGNoYW5nZXMuICovCnZhciBDQUNIRSA9ICJuZWtvLXNlbnNlaS0yMDI2LjEyLjMwLTQiOwp2YXIgQ09SRSA9IFsKICAiLi8iLAogICIuL2luZGV4Lmh0bWwiLAogICIuL2Fzc2V0cy9tYW5pZmVzdC53ZWJtYW5pZmVzdCIsCiAgIi4vYXNzZXRzL3ZlcnNpb24uanNvbiIsCiAgIi4vYXNzZXRzL2ljb24tMTkyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tNTEyLnBuZyIsCiAgIi4vYXNzZXRzL2ljb24tMTgwLnBuZyIsCiAgIi4vYXNzZXRzL2xvZ28tbmVrby1zZW5zZWkud2VicCIsCiAgIi4vYXNzZXRzL2NhdC13YXZpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXNpdHRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LXJlYWRpbmctZnVsbC53ZWJwIiwKICAiLi9hc3NldHMvY2F0LWp1bXBpbmctZnVsbC53ZWJwIgpdOwoKc2VsZi5hZGRFdmVudExpc3RlbmVyKCJpbnN0YWxsIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7CiAgICAgIHJldHVybiBjYWNoZS5hZGRBbGwoQ09SRS5tYXAoZnVuY3Rpb24gKHUpIHsKICAgICAgICByZXR1cm4gbmV3IFJlcXVlc3QodSwgeyBjYWNoZTogInJlbG9hZCIgfSk7CiAgICAgIH0pKTsKICAgIH0pCiAgICAgIC50aGVuKGZ1bmN0aW9uICgpIHsgcmV0dXJuIHNlbGYuc2tpcFdhaXRpbmcoKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiYWN0aXZhdGUiLCBmdW5jdGlvbiAoZXZlbnQpIHsKICBldmVudC53YWl0VW50aWwoCiAgICBjYWNoZXMua2V5cygpLnRoZW4oZnVuY3Rpb24gKGtleXMpIHsKICAgICAgcmV0dXJuIFByb21pc2UuYWxsKGtleXMubWFwKGZ1bmN0aW9uIChrZXkpIHsKICAgICAgICByZXR1cm4ga2V5ID09PSBDQUNIRSA/IG51bGwgOiBjYWNoZXMuZGVsZXRlKGtleSk7CiAgICAgIH0pKTsKICAgIH0pLnRoZW4oZnVuY3Rpb24gKCkgeyByZXR1cm4gc2VsZi5jbGllbnRzLmNsYWltKCk7IH0pCiAgKTsKfSk7CgpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoImZldGNoIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgdmFyIHJlcSA9IGV2ZW50LnJlcXVlc3Q7CiAgaWYgKHJlcS5tZXRob2QgIT09ICJHRVQiKSByZXR1cm47CiAgdmFyIHVybCA9IG5ldyBVUkwocmVxLnVybCk7CiAgaWYgKHVybC5vcmlnaW4gIT09IHNlbGYubG9jYXRpb24ub3JpZ2luKSByZXR1cm47CiAgLyogdmVyc2lvbi5qc29uIGFuZCB0aGUgcGFnZSBpdHNlbGY6IG5ldHdvcmsgZmlyc3Qgc28gdXBkYXRlcyBzaG93IHVwICovCiAgaWYgKHVybC5wYXRobmFtZS5lbmRzV2l0aCgidmVyc2lvbi5qc29uIikgfHwgcmVxLm1vZGUgPT09ICJuYXZpZ2F0ZSIpIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBmZXRjaChyZXEudXJsLCB7IGNhY2hlOiAibm8tc3RvcmUiIH0pLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgIHZhciBjb3B5ID0gcmVzLmNsb25lKCk7CiAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dChyZXEsIGNvcHkpOyB9KTsKICAgICAgICByZXR1cm4gcmVzOwogICAgICB9KS5jYXRjaChmdW5jdGlvbiAoKSB7IHJldHVybiBjYWNoZXMubWF0Y2gocmVxKTsgfSkKICAgICk7CiAgICByZXR1cm47CiAgfQogIC8qIGV2ZXJ5dGhpbmcgZWxzZSBzYW1lLW9yaWdpbjogY2FjaGUgZmlyc3QsIGZpbGwgY2FjaGUgb24gbWlzcyAqLwogIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgY2FjaGVzLm1hdGNoKHJlcSkudGhlbihmdW5jdGlvbiAoaGl0KSB7CiAgICAgIHJldHVybiBoaXQgfHwgZmV0Y2gocmVxKS50aGVuKGZ1bmN0aW9uIChyZXMpIHsKICAgICAgICB2YXIgY29weSA9IHJlcy5jbG9uZSgpOwogICAgICAgIGNhY2hlcy5vcGVuKENBQ0hFKS50aGVuKGZ1bmN0aW9uIChjYWNoZSkgeyBjYWNoZS5wdXQocmVxLCBjb3B5KTsgfSk7CiAgICAgICAgcmV0dXJuIHJlczsKICAgICAgfSk7CiAgICB9KQogICk7Cn0pOwo= 複製過去）就會啟用離線快取；
+     新版 service worker 接管時（原本已有舊版在控制頁面）也自動重載一次。 */
   if("serviceWorker" in navigator && /\.github\.io$/.test(window.location.hostname)){
+    var hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener("controllerchange", function(){
+      if(hadController && !updating){
+        updating = true;
+        try{ saveState(); }catch(e){}
+        window.location.reload();
+      }
+    });
     window.addEventListener("load", function(){
-      navigator.serviceWorker.register("sw.js").catch(function(){});
+      navigator.serviceWorker.register("sw.js", {updateViaCache:"none"})
+        .then(function(reg){
+          registration = reg;
+          if(reg.update) reg.update().catch(function(){});
+        })
+        .catch(function(){});
     });
   }
 })();
