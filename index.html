@@ -2896,8 +2896,11 @@ document.getElementById("vocab-count").textContent = WORDS.length + " 個";
 var SPEAKING = [2, 4, 6, 8, 9]; /* indexes into WORDS */
 
 /* ---------- audio (one at a time) ----------
-   語音主要走 Google 日文語音（平穩自然的女聲，串流播放、不存檔、
-   不占容量）：網址直接給 player 播，約半秒出聲。關鍵是請求不能帶
+   語音主要走 Google 日文語音（平穩的女聲，串流播放、不存檔、
+   不占容量）：網址直接給 player 播，約半秒出聲。送給 Google 的是
+   漢字假名混寫的自然原文（ttsNatural），它才斷得出詞、抓得到重音
+   和句子的抑揚頓挫；只送一串平假名會唸得平、像機器。聲音和音調
+   維持原樣，只改送進去的文字。關鍵是請求不能帶
    github.io 的 Referer（帶了 Google 回 404），所以 head 有
    referrer=same-origin、player 有 referrerpolicy=no-referrer。
    畫面出現時就先預合成接下來最可能點的單字／例句（prefetchTts），
@@ -3009,9 +3012,10 @@ function stopPlaying(){
   if(playingBtn) playingBtn.classList.remove("playing");
   playingBtn = null;
 }
-/* ---------- TTS 只送平假名，絕不送漢字原文 ----------
-   手機語音只要看到漢字，就可能改用中文聲音唸（平假名則正常唸日文）。
-   所以所有語音在出口這裡統一轉成平假名讀音：
+/* ---------- 備援語音只送平假名，絕不送漢字原文 ----------
+   手機語音只要看到漢字，就可能改用中文聲音唸（平假名則正常唸日文），
+   VOICEVOX 備援也可能把漢字唸成別的讀音。所以備援在出口這裡統一
+   轉成平假名讀音；主要語音 Google（tl=ja）則送自然原文，見 ttsNatural：
    有 ruby 標注的直接取讀音；沒標注的先用標注器標音，
    還剩漢字就查字典（人工詞＋閱讀單字＋單字庫）補讀音，
    查不到的漢字直接拿掉，寧可少唸一個字也不唸中文。
@@ -3269,6 +3273,58 @@ function ttsKana(text){
     .replace(/[〜～＿]/g, "").replace(/\s+/g, " ");
   return t.trim();
 }
+/* ---------- 主要語音送自然原文，語氣才像真人 ----------
+   Google 日文語音（tl=ja）看到漢字會唸日文讀音，不會唸中文，
+   所以例句、閱讀、文法都送漢字假名混寫的原文：它能正確斷詞，
+   重音、停頓、句尾語氣都跟真人說話一樣。之前只送平假名，
+   一整串假名沒有詞界，唸起來平平的、像 Google 小姐在唸稿。
+   聲音、音調、語速都不變，只把送進去的文字換回自然寫法。
+   例外：單獨一個字、讀音又容易唸錯的（辛い、明日、一日…），
+   沒有上下文可判斷，就送標好的平假名讀音，寧可平一點也不唸錯。 */
+var TTS_AMBIGUOUS_WORD = {
+  "辛い":1,"明日":1,"昨日":1,"今日":1,"今朝":1,"今年":1,"一日":1,
+  "十分":1,"何":1,"方":1,"間":1,"中":1,"後":1,"前":1,"上":1,"下":1,
+  "内":1,"外":1,"頃":1,"様":1,"等":1,"毎":1,"他":1,"節":1,"縁":1,
+  "便":1,"生":1,"開く":1,"空く":1,"止める":1,"通る":1,"行方":1,
+  "流行":1,"大人":1,"上手":1,"下手":1,"人気":1,"気":1,"来":1
+};
+function surfaceOfRuby(html){
+  return String(html || "")
+    .replace(/<ruby>([^<]*)<rt>[^<]*<\/rt><\/ruby>/g, "$1")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+function ttsNatural(text){
+  var raw = String(text || "");
+  if(!raw.trim()) return "";
+  var reading = raw.indexOf("<ruby>") !== -1 ? readingOfRuby(raw) : "";
+  var t = surfaceOfRuby(raw);
+  /* 單獨一個詞（沒有標點、沒有助詞句子）：讀音容易唸錯的送平假名 */
+  var bare = t.replace(/[。！？!?、\s]/g, "");
+  if(reading && bare.length <= 6 &&
+     !/[はがをにへとものでやかねよ]/.test(bare.slice(1)) &&
+     (TTS_AMBIGUOUS_WORD[bare] || /[〜～・／/（）()]/.test(bare)))
+    return reading.replace(/[〜～]/g, "") + "。";
+  t = t.replace(/（[ぁ-んァ-ヶー]+）/g, "") /* 括號裡的讀音不要唸出來 */
+       .replace(/[「」『』【】（）()]/g, "")
+       .replace(/[〜～~]/g, "")
+       .replace(/＿+/g, "、")               /* 填空線唸成一個停頓 */
+       .replace(/[・／]/g, "、")
+       .replace(/\s+/g, "")
+       .replace(/、、+/g, "、").replace(/。。+/g, "。")
+       .replace(/^、+/, "").trim();
+  if(!t) return "";
+  /* 問句給問號，句尾才有自然的疑問語氣，不要平平地唸完
+     （「〜かどうか。」那種不是問句，不動它） */
+  t = t.replace(/(ですか|ますか|でしょうか|かしら)。/g, "$1？");
+  if(/か。$/.test(t) && !/かどうか。$/.test(t)) t = t.slice(0, -1) + "？";
+  else if(/(ですか|ますか|でしょうか|かしら)$/.test(t)) t += "？";
+  /* 沒有句尾標點就補句號：唸到最後自然收尾、音調落下來，
+     不會像唸一半被切掉（單字也一樣，用平穩的收尾唸法） */
+  else if(!/[。！？!?…、]$/.test(t)) t += "。";
+  return t;
+}
 /* 備援：手機自己的語音。線上語音重試後還是失敗時才用它。 */
 function speakLocalJP(text, btn, rate){
   text = ttsKana(text);
@@ -3340,11 +3396,12 @@ function speakLocalJP(text, btn, rate){
    無聲把 player 解鎖，之後非同步的 play() 才不會被 iPhone 擋下。
    畫面出現時 prefetchTts 會先把接下來最可能點的文字預合成好
    （先向 Google 要一次，連線和伺服器快取都熱好），點下去就出聲。
-   長句先依標點分段（每段最多約 70 字），一段播完自動接下一段，
+   長文先依句子分段（每段最多約 140 字，Google 上限 200 字內），
+   盡量整句、整段一口氣唸完，不要切碎了每段重起音調；
    後面的段落也會先預合成，段與段之間不用久等。
    Google 失敗才走 VOICEVOX 備援：先向 api.tts.quest 要串流網址再播。 */
 function ttsChunks(text){
-  var MAX = 70;
+  var MAX = 140;
   var sentences = text.match(/[^。！？!?]+[。！？!?]*/g) || [text];
   var chunks = [], cur = "";
   function push(s){ s = s.trim(); if(s) chunks.push(s); }
@@ -3352,7 +3409,7 @@ function ttsChunks(text){
     var s = sentence;
     while(s.length > MAX){
       var cut = s.lastIndexOf("、", MAX);
-      cut = cut >= 30 ? cut + 1 : MAX;
+      cut = cut >= 60 ? cut + 1 : MAX;
       if(cur){ push(cur); cur = ""; }
       push(s.slice(0, cut));
       s = s.slice(cut);
@@ -3385,16 +3442,18 @@ var ttsPrefetchActive = 0;
 var ttsPrefetchTimer = null;
 function prefetchTts(text, high){
   if(!text) return;
+  var natural = ttsNatural(text); /* 跟正式播放送同一份文字，才預合成得到 */
+  if(!natural) return;
+  ttsChunks(natural).forEach(function(chunk){ prefetchChunk(chunk, high); });
+}
+function prefetchChunk(chunk, high){
   var conn = navigator.connection;
   if(conn && (conn.saveData || /2g/.test(conn.effectiveType || ""))) return;
-  var kana = ttsKana(text);
-  if(!kana) return;
-  ttsChunks(kana).forEach(function(chunk){
-    if(ttsPrefetchCache[chunk] || ttsPrefetchQueued[chunk]) return;
+  if(!ttsPrefetchCache[chunk] && !ttsPrefetchQueued[chunk]){
     ttsPrefetchQueued[chunk] = 1;
     if(high) ttsPrefetchQueue.unshift(chunk);
     else ttsPrefetchQueue.push(chunk);
-  });
+  }
   if(high) pumpPrefetch();
   else if(!ttsPrefetchTimer){
     /* 一般優先的等畫面閒下來再跑，不跟使用者正在看的內容搶 */
@@ -3493,9 +3552,9 @@ function playChunkUrl(gen, attempt, url){
   try{ player.preservesPitch = true; }catch(e){}
   /* 這段在播的時候，先把後面的段落預合成好，銜接才不會卡住 */
   if(ttsSource === "google"){
-    for(var i = 1; i < ttsQueue.length; i++) prefetchTts(ttsQueue[i], true);
+    for(var i = 1; i < ttsQueue.length; i++) prefetchChunk(ttsQueue[i], true);
   } else if(ttsQueue.length > 1)
-    fetchTtsUrl(ttsQueue[1]).catch(function(){});
+    fetchTtsUrl(ttsKana(ttsQueue[1]) || ttsQueue[1]).catch(function(){});
   /* 串流一直不出聲就當失敗，不要讓按鈕無限轉下去 */
   if(ttsWatchdog) clearTimeout(ttsWatchdog);
   ttsWatchdog = setTimeout(function(){
@@ -3527,6 +3586,8 @@ function playNextChunk(gen){
     playChunkUrl(gen, attempt, googleTtsUrl(text)); /* 同步播，留在點按手勢裡 */
     return;
   }
+  /* VOICEVOX 備援送平假名讀音，保證唸的是標好的那個讀法 */
+  text = ttsKana(text) || text;
   if(ttsUrlCache[text]){
     playChunkUrl(gen, attempt, ttsUrlCache[text]); /* 同步播，留在點按手勢裡 */
     return;
@@ -3551,7 +3612,7 @@ function ttsChunkFailed(gen, attempt, noRetry){
   }
   if(!noRetry && ttsRetry < 1){
     ttsRetry++;
-    if(ttsQueue[0]) delete ttsUrlCache[ttsQueue[0]]; /* 重新合成再試一次 */
+    if(ttsQueue[0]) delete ttsUrlCache[ttsKana(ttsQueue[0])]; /* 重新合成再試一次 */
     playNextChunk(gen);
     return;
   }
@@ -3564,21 +3625,22 @@ function ttsChunkFailed(gen, attempt, noRetry){
   else speakLocalJP(text, btn, rate);
 }
 function speakJP(text, btn, rate, localSrc){
-  text = ttsKana(text);
-  if(!text){
+  var natural = ttsNatural(text); /* Google 唸自然原文，語氣像真人 */
+  var kana = ttsKana(text);       /* 備援唸平假名，讀音不會錯 */
+  if(!natural && !kana){
     showTtsHint("這段沒有可以唸的讀音。");
     return;
   }
   stopPlaying();
   unlockPlayer(); /* 在點按手勢裡先解鎖，之後非同步 play() 才不會被擋 */
   var gen = ++ttsGen;
-  ttsQueue = ttsChunks(text);
+  ttsQueue = ttsChunks(natural || kana);
   ttsBtn = btn;
   ttsRate = rate || 1;
   ttsRetry = 0;
   ttsSource = "google";
   ttsLocalSrc = localSrc || null;
-  ttsFullText = text;
+  ttsFullText = kana || natural; /* 手機語音備援用平假名那份 */
   playingBtn = btn;
   if(btn) btn.classList.add("playing");
   playNextChunk(gen);
@@ -3777,7 +3839,7 @@ function startTimer(){
 }
 
 /* ---------- 學習紀錄保存（localStorage，關掉再打開還在） ---------- */
-var APP_VERSION = "2026.12.31-7";
+var APP_VERSION = "2026.12.31-8";
 var STORE_KEY = "neko-sensei-nihongo-v1";
 function todayKey(){
   var d = new Date();
@@ -3979,16 +4041,16 @@ function renderCard(){
     " 個 · 今日進度 <b>" + masteredCount() + "/" + dailyGoal + "</b>";
   /* 卡片一出現就預合成這個字和例句，點下去不用等；
      下一個字也先準備好，答完換卡馬上能聽 */
-  prefetchTts(word.r || word.w, true);
+  prefetchTts(word.wRuby || word.w, true);
   if(word.exFuri) prefetchTts(word.exFuri);
   if(queue.length > 1){
     var nextWord = WORDS[queue[1]];
-    prefetchTts(nextWord.r || nextWord.w);
+    prefetchTts(nextWord.wRuby || nextWord.w);
     if(nextWord.exFuri) prefetchTts(nextWord.exFuri);
   }
-  document.getElementById("fc-word").dataset.ttsText = word.r || word.w;
+  document.getElementById("fc-word").dataset.ttsText = word.wRuby || word.w;
   document.getElementById("fc-example").dataset.ttsText = word.exFuri || "";
-  document.getElementById("word-audio-btn").dataset.ttsText = word.r || word.w;
+  document.getElementById("word-audio-btn").dataset.ttsText = word.wRuby || word.w;
   document.getElementById("ex-audio-btn").dataset.ttsText = word.exFuri || "";
 }
 function startDaily(){
@@ -4106,14 +4168,14 @@ document.getElementById("star-btn").addEventListener("click", function(){
   if(recordFilter === "fav") renderWordList();
 });
 document.getElementById("word-audio-btn").addEventListener("click", function(){
-  playAudio(wordAudioSrc(current()), this, 1, current().r || current().w);
+  playAudio(wordAudioSrc(current()), this, 1, current().wRuby || current().w);
 });
 document.getElementById("ex-audio-btn").addEventListener("click", function(){
   playAudio(exAudioSrc(current()), this, 1, current().exFuri);
 });
 /* 點大字唸單字、點例句唸例句 */
 tapSpeak(document.getElementById("fc-word"), function(el){
-  if(queue.length) playAudio(wordAudioSrc(current()), el, 1, current().r || current().w);
+  if(queue.length) playAudio(wordAudioSrc(current()), el, 1, current().wRuby || current().w);
 }, "點按播放單字語音");
 tapSpeak(document.getElementById("fc-example"), function(el){
   if(queue.length) playAudio(exAudioSrc(current()), el, 1, current().exFuri);
@@ -4193,14 +4255,14 @@ function makeWordRow(wordIdx){
   row.querySelector(".w").innerHTML = word.wRuby;
   row.querySelector(".m").textContent = word.m;
   row.querySelector(".mini-speak").setAttribute("aria-label", "播放「" + word.w + "」的語音");
-  row.querySelector(".w").dataset.ttsText = word.r || word.w;
-  row.querySelector(".mini-speak").dataset.ttsText = word.r || word.w;
+  row.querySelector(".w").dataset.ttsText = word.wRuby || word.w;
+  row.querySelector(".mini-speak").dataset.ttsText = word.wRuby || word.w;
   row.querySelector(".mini-speak").addEventListener("click", function(e){
     e.stopPropagation();
-    playAudio(wordAudioSrc(word), this, 1, word.r || word.w);
+    playAudio(wordAudioSrc(word), this, 1, word.wRuby || word.w);
   });
   tapSpeak(row.querySelector(".w"), function(el){
-    playAudio(wordAudioSrc(word), el, 1, word.r || word.w);
+    playAudio(wordAudioSrc(word), el, 1, word.wRuby || word.w);
   }, "點按播放「" + word.w + "」的語音");
   row.addEventListener("click", function(){ startWordSession(wordIdx); });
   row.style.cursor = "pointer";
@@ -4251,7 +4313,7 @@ function renderWordList(){
   rows.appendChild(grid);
   /* 列表最前面幾個字先預合成，點了就出聲；其餘手指按下時再搶先準備 */
   indices.slice(0, 6).forEach(function(wordIdx){
-    prefetchTts(WORDS[wordIdx].r || WORDS[wordIdx].w);
+    prefetchTts(WORDS[wordIdx].wRuby || WORDS[wordIdx].w);
   });
   if(indices.length > 60){
     var more = document.createElement("p");
@@ -5268,7 +5330,7 @@ function paraPlain(para){
     return stripFuri(typeof seg === "string" ? seg : seg.h);
   }).join("");
 }
-/* 唸段落時送標了平假名的版本，語音只唸讀音、不唸漢字原文 */
+/* 唸段落時送標了平假名的版本：Google 唸原文、備援唸讀音（ttsNatural／ttsKana 分工） */
 function paraRuby(para){
   return para.segs.map(function(seg){
     return typeof seg === "string" ? seg : seg.h;
@@ -5646,12 +5708,12 @@ function openWordSheet(id){
   wordSheet.hidden = false;
   sheetBackdrop.hidden = false;
   /* 點字打開說明時，直接唸出這個單字；例句同時先預合成 */
-  document.getElementById("sheet-word").dataset.ttsText = sheetVocab.r || readingOfRuby(sheetVocab.ruby);
+  document.getElementById("sheet-word").dataset.ttsText = sheetVocab.ruby;
   document.getElementById("sheet-ex").dataset.ttsText = sheetVocab.exFuri || "";
-  document.getElementById("sheet-speak-word").dataset.ttsText = sheetVocab.r || readingOfRuby(sheetVocab.ruby);
+  document.getElementById("sheet-speak-word").dataset.ttsText = sheetVocab.ruby;
   document.getElementById("sheet-speak-ex").dataset.ttsText = sheetVocab.exFuri || "";
   if(sheetVocab.exFuri) prefetchTts(sheetVocab.exFuri, true);
-  playAudio(null, document.getElementById("sheet-word"), 1, sheetVocab.r || readingOfRuby(sheetVocab.ruby));
+  playAudio(null, document.getElementById("sheet-word"), 1, sheetVocab.ruby);
   document.getElementById("sheet-close").focus();
 }
 function closeWordSheet(){
@@ -5665,14 +5727,14 @@ document.addEventListener("keydown", function(e){
   if(e.key === "Escape" && !wordSheet.hidden) closeWordSheet();
 });
 document.getElementById("sheet-speak-word").addEventListener("click", function(){
-  if(sheetVocab) playAudio(null, this, 1, sheetVocab.r || readingOfRuby(sheetVocab.ruby));
+  if(sheetVocab) playAudio(null, this, 1, sheetVocab.ruby);
 });
 document.getElementById("sheet-speak-ex").addEventListener("click", function(){
   if(sheetVocab) playAudio(null, this, 1, sheetVocab.exFuri);
 });
 /* 說明卡裡也可以點字唸、點例句唸 */
 tapSpeak(document.getElementById("sheet-word"), function(el){
-  if(sheetVocab) playAudio(null, el, 1, sheetVocab.r || readingOfRuby(sheetVocab.ruby));
+  if(sheetVocab) playAudio(null, el, 1, sheetVocab.ruby);
 }, "點按播放單字語音");
 tapSpeak(document.getElementById("sheet-ex"), function(el){
   if(sheetVocab) playAudio(null, el, 1, sheetVocab.exFuri);
